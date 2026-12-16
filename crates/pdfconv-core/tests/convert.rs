@@ -237,7 +237,7 @@ fn searchable_pdf_skips_text_documents() {
 
 // ── 합성 IR로 확인하는 회귀 테스트 (pdfium 불필요) ─────────────────
 
-use pdfconv_core::model::{Block, DocumentIr, Line, PageIr, Paragraph, Rect, Span, Table};
+use pdfconv_core::model::{Block, DocumentIr, ImageBlock, Line, PageIr, Paragraph, Rect, Span, Table};
 
 fn tiny_doc(width: f32, height: f32, text: &str) -> DocumentIr {
     let bbox = Rect::new(2.0, 2.0, width - 2.0, 12.0);
@@ -281,4 +281,101 @@ fn markdown_and_csv_neutralise_markup() {
     let csv = std::fs::read_to_string(&path).unwrap();
     // 수식처럼 보이는 셀은 무력화하고, 음수는 그대로 둔다
     assert!(csv.contains("'=1+1,-5"), "{csv}");
+}
+
+/// 요소 이름(접두어 포함)과 속성 목록. XML이 올바르지 않으면 패닉한다.
+fn xml_elements(xml: &str) -> Vec<(String, std::collections::HashMap<String, String>)> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut out = Vec::new();
+    loop {
+        match reader.read_event().unwrap_or_else(|e| panic!("잘못된 XML: {e}")) {
+            Event::Eof => return out,
+            Event::Start(e) | Event::Empty(e) => {
+                let attrs = e.attributes().map(|a| a.unwrap()).map(|a| (a.key.as_ref().to_string(), a.value.to_string())).collect();
+                out.push((e.name().as_ref().to_string(), attrs));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_hwpx(path: &Path) -> String {
+    // mimetype은 첫 항목이고 압축하지 않아야 한다
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(&bytes[30..38], b"mimetype");
+    assert_eq!(&bytes[38..57], b"application/hwp+zip");
+
+    for name in ["version.xml", "settings.xml", "META-INF/container.xml", "META-INF/manifest.xml"] {
+        assert!(!xml_elements(&zip_entry(path, name)).is_empty());
+    }
+    let header = xml_elements(&zip_entry(path, "Contents/header.xml"));
+    let section_xml = zip_entry(path, "Contents/section0.xml");
+    let section = xml_elements(&section_xml);
+    let package = xml_elements(&zip_entry(path, "Contents/content.hpf"));
+    let ids = |list: &[(String, std::collections::HashMap<String, String>)], tag: &str| -> Vec<String> {
+        list.iter().filter(|(n, _)| n == tag).map(|(_, a)| a["id"].clone()).collect()
+    };
+
+    // 본문이 참조하는 번호는 모두 header.xml에 있고, 목록 개수가 맞아야 한다
+    for (attr, tag, list) in [
+        ("charPrIDRef", "hh:charPr", "hh:charProperties"),
+        ("paraPrIDRef", "hh:paraPr", "hh:paraProperties"),
+        ("styleIDRef", "hh:style", "hh:styles"),
+        ("borderFillIDRef", "hh:borderFill", "hh:borderFills"),
+    ] {
+        let known = ids(&header, tag);
+        assert_eq!(header.iter().find(|(n, _)| n == list).unwrap().1["itemCnt"], known.len().to_string(), "{list}");
+        for (name, attrs) in section.iter().chain(header.iter().filter(|(n, _)| n == "hh:style" || n == "hh:charPr")) {
+            if let Some(id) = attrs.get(attr) {
+                assert!(known.contains(id), "{name}의 {attr}={id}가 header.xml에 없음");
+            }
+        }
+    }
+    // 그림은 목록에 등록되어 있고 파일도 있어야 한다
+    for (_, img) in section.iter().filter(|(n, _)| n == "hc:img") {
+        let item = &package.iter().find(|(n, a)| n == "opf:item" && a["id"] == img["binaryItemIDRef"]).expect("등록되지 않은 그림").1;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        assert!(zip.by_name(&item["href"]).unwrap().size() > 0);
+    }
+    // 구역 설정은 첫 문단의 첫 run에 한 번만
+    assert_eq!(section.iter().filter(|(n, _)| n == "hp:secPr").count(), 1);
+    assert_eq!(section[1].0, "hp:p");
+    assert_eq!(section[3].0, "hp:secPr");
+    section_xml
+}
+
+#[test]
+fn hwpx_from_sample_is_consistent() {
+    let (_d, out) = convert(&sample(), Format::Hwpx, Options::default());
+    let section = check_hwpx(&out.outputs[0]);
+    assert!(section.contains("분기 실적 보고서") && section.contains("<hp:tbl "));
+    assert_eq!(section.matches(r#"pageBreak="1""#).count(), 1, "두 쪽이면 쪽 나눔은 한 번");
+}
+
+#[test]
+fn hwpx_covers_blocks_escapes_and_blank_pages() {
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgb8(40, 20).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut doc = tiny_doc(300.0, 300.0, "<제1장> A&B\u{1}");
+    let image = |ext| Block::Image(ImageBlock { bbox: Rect::new(10.0, 100.0, 900.0, 500.0), data: png.clone(), ext, width_px: 40, height_px: 20 });
+    doc.pages[0].blocks.extend([image("png"), image("jpeg")]);
+    let blank = PageIr { index: 1, blocks: vec![], ..doc.pages[0].clone() };
+    let last = PageIr { index: 3, ..doc.pages[0].clone() };
+    doc.pages.extend([blank.clone(), blank.clone(), last, blank]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.hwpx");
+    pdfconv_core::export::hwpx::write_hwpx(std::fs::File::create(&path).unwrap(), &doc).unwrap();
+    let section = check_hwpx(&path);
+    assert!(section.contains("&lt;제1장&gt; A&amp;B<") && section.contains("&lt;표 1&gt;"));
+    assert_eq!(section.matches(r#"pageBreak="1""#).count(), 4, "다섯 쪽이면 쪽 나눔은 네 번");
+    assert_eq!(section.matches("<hp:pic ").count(), 4);
+
+    // 빈 문서와 빈 첫 쪽
+    for n in [0, 2] {
+        let empty = DocumentIr { pages: doc.pages[1..1 + n].to_vec(), warnings: vec![] };
+        pdfconv_core::export::hwpx::write_hwpx(std::fs::File::create(&path).unwrap(), &empty).unwrap();
+        assert_eq!(check_hwpx(&path).matches(r#"pageBreak="1""#).count(), n.saturating_sub(1));
+    }
 }

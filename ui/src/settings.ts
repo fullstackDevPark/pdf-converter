@@ -1,6 +1,6 @@
 /** 앱을 다시 열어도 유지되는 설정. 암호와 페이지 범위는 문서마다 다르므로 저장하지 않는다. */
 
-export const FORMAT_IDS = ["png", "jpg", "webp", "docx", "pdf", "pptx", "xlsx", "csv", "txt", "markdown", "html"] as const;
+export const FORMAT_IDS = ["png", "jpg", "webp", "docx", "hwpx", "pdf", "pptx", "xlsx", "csv", "txt", "markdown", "html"] as const;
 export type FormatId = (typeof FORMAT_IDS)[number];
 
 export const IMAGE_FORMATS: readonly FormatId[] = ["png", "jpg", "webp"];

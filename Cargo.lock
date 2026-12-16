@@ -3251,6 +3251,7 @@ dependencies = [
  "flate2",
  "image",
  "pdfium-render",
+ "quick-xml 0.42.0",
  "rayon",
  "rust_xlsxwriter",
  "serde",

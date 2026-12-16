@@ -65,6 +65,7 @@ pub enum Format {
     Markdown,
     Html,
     Docx,
+    Hwpx,
     Pptx,
     Xlsx,
     Csv,
@@ -81,6 +82,7 @@ impl Format {
             Format::Markdown => "md",
             Format::Html => "html",
             Format::Docx => "docx",
+            Format::Hwpx => "hwpx",
             Format::Pptx => "pptx",
             Format::Xlsx => "xlsx",
             Format::Csv => "csv",
@@ -101,6 +103,7 @@ impl Format {
             "md" | "markdown" => Format::Markdown,
             "html" | "htm" => Format::Html,
             "docx" | "word" => Format::Docx,
+            "hwpx" | "hwp" => Format::Hwpx,
             "pptx" | "ppt" => Format::Pptx,
             "xlsx" | "excel" => Format::Xlsx,
             "csv" => Format::Csv,
@@ -411,6 +414,11 @@ impl Engine {
             Format::Docx => {
                 let path = single("docx");
                 export::docx::write_docx(&path, &ir)?;
+                outcome.outputs.push(path);
+            }
+            Format::Hwpx => {
+                let path = single("hwpx");
+                export::hwpx::write_hwpx(std::fs::File::create(&path)?, &ir)?;
                 outcome.outputs.push(path);
             }
             Format::Pptx => {
