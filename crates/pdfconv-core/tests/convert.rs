@@ -374,6 +374,9 @@ fn hwpx_covers_blocks_escapes_and_blank_pages() {
 
     assert!(section.contains(r#"landscape="WIDELY" width="30000" height="30000""#));
 
+    // 어절 단위 줄바꿈
+    assert!(!zip_entry(&path, "Contents/header.xml").contains(r#"breakNonLatinWord="KEEP_WORD""#));
+
     // 가로 용지
     pdfconv_core::export::hwpx::write_hwpx(std::fs::File::create(&path).unwrap(), &tiny_doc(842.0, 595.0, "가로")).unwrap();
     assert!(check_hwpx(&path).contains(r#"landscape="NARROWLY" width="59500" height="84200""#));
