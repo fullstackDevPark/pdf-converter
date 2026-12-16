@@ -373,7 +373,7 @@ fn hwpx_from_sample_is_consistent() {
 fn hwpx_covers_blocks_escapes_and_blank_pages() {
     let mut png = Vec::new();
     image::DynamicImage::new_rgb8(40, 20).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-    let mut doc = tiny_doc(300.0, 300.0, "<제1장> A&B\u{1}");
+    let mut doc = tiny_doc(300.0, 300.0, "<제1장> A&B\u{1}\u{FFFF}");
     let image = |ext| Block::Image(ImageBlock { bbox: Rect::new(10.0, 100.0, 900.0, 500.0), data: png.clone(), ext, width_px: 40, height_px: 20 });
     doc.pages[0].blocks.extend([image("png"), image("jpeg")]);
     let blank = PageIr { index: 1, blocks: vec![], ..doc.pages[0].clone() };
@@ -387,6 +387,15 @@ fn hwpx_covers_blocks_escapes_and_blank_pages() {
     assert!(section.contains("&lt;제1장&gt; A&amp;B<") && section.contains("&lt;표 1&gt;"));
     assert_eq!(section.matches(r#"pageBreak="1""#).count(), 4, "다섯 쪽이면 쪽 나눔은 네 번");
     assert_eq!(section.matches("<hp:pic ").count(), 4);
+
+    assert!(section.contains(r#"landscape="WIDELY" width="30000" height="30000""#));
+
+    // 어절 단위 줄바꿈
+    assert!(!zip_entry(&path, "Contents/header.xml").contains(r#"breakNonLatinWord="KEEP_WORD""#));
+
+    // 가로 용지
+    pdfconv_core::export::hwpx::write_hwpx(std::fs::File::create(&path).unwrap(), &tiny_doc(842.0, 595.0, "가로")).unwrap();
+    assert!(check_hwpx(&path).contains(r#"landscape="NARROWLY" width="59500" height="84200""#));
 
     // 빈 문서와 빈 첫 쪽
     for n in [0, 2] {
