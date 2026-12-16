@@ -27,23 +27,10 @@ fn runs(p: &IrParagraph, force_bold: bool) -> Vec<Run> {
 
 /// 흐름형(편집하기 쉬운) Word 문서. 페이지 크기와 여백은 첫 페이지 기준.
 pub fn write_docx(path: &Path, ir: &DocumentIr) -> Result<()> {
-    let (pw, ph) = ir.pages.first().map_or((595.0, 842.0), |p| (p.width, p.height));
-    // 내용이 차지하는 영역에서 여백을 어림한다
-    let (mut left, mut right, mut top, mut bottom) = (f32::MAX, f32::MAX, f32::MAX, f32::MAX);
-    for page in &ir.pages {
-        for b in &page.blocks {
-            let r = b.bbox();
-            left = left.min(r.x0);
-            right = right.min(page.width - r.x1);
-            top = top.min(r.y0);
-            bottom = bottom.min(page.height - r.y1);
-        }
-    }
-    // 아주 작은 페이지에서는 하한이 상한보다 클 수 있으므로 clamp 대신 순서대로 자른다
-    let m = |v: f32, max: f32| if v == f32::MAX { 72.0f32.min(max) } else { v.max(28.0).min(max) };
-    let (left, right) = (m(left, pw / 3.0), m(right, pw / 3.0));
-    let (top, bottom) = (m(top, ph / 4.0), m(bottom, ph / 4.0));
-    let content_w = (pw - left - right).max(72.0);
+    let layout = super::page_layout(ir);
+    let (pw, ph) = (layout.width, layout.height);
+    let super::PageLayout { left, right, top, bottom, .. } = layout;
+    let content_w = layout.content_width();
 
     let tw = |pt: f32| (pt * TWIPS_PER_PT).round() as i32;
     let mut docx = Docx::new()

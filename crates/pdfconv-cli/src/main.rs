@@ -22,7 +22,7 @@ enum Cmd {
     /// PDF 변환
     Convert {
         input: PathBuf,
-        /// png, jpg, webp, pdf(검색 가능한 PDF), txt, md, html, docx, pptx, xlsx, csv
+        /// png, jpg, webp, pdf(검색 가능한 PDF), txt, md, html, docx, hwpx, pptx, xlsx, csv
         #[arg(long = "to")]
         to: String,
         /// 출력 폴더 (기본: 입력 파일과 같은 폴더)
