@@ -3,6 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { $, el } from "./dom.ts";
+import { normalizeRange, parsePages } from "./pages.ts";
+import { pickPages } from "./picker.ts";
 import { effectiveLangs, type FormatId, IMAGE_FORMATS, loadSettings, OCR_LANGS, resultKey, saveSettings, type Settings } from "./settings.ts";
 
 interface CmdError {
@@ -15,6 +18,8 @@ interface FileItem {
   path: string;
   name: string;
   pages?: number;
+  /** 변환할 페이지 범위. 비어 있으면 전체 */
+  range: string;
   password?: string;
   /** 입력 중인 암호 (화면을 다시 그려도 유지) */
   draft?: string;
@@ -49,6 +54,8 @@ const FORMATS: { group: string; items: { id: FormatId; label: string; note: stri
     group: "문서",
     items: [
       { id: "docx", label: "Word", note: "편집하기 쉬운 흐름형 문서로 재구성합니다. 복잡한 배치는 원본과 다를 수 있습니다." },
+      { id: "hwpx", label: "한글", note: "한글(HWPX)에서 편집하기 쉬운 흐름형 문서로 재구성합니다. 복잡한 배치는 원본과 다를 수 있습니다." },
+      { id: "pdf", label: "검색 가능한 PDF", note: "스캔한 페이지에 보이지 않는 글자를 넣어 검색하고 복사할 수 있게 합니다. 원본 모양은 그대로입니다." },
       { id: "pptx", label: "PowerPoint", note: "페이지 한 장이 슬라이드 한 장이 됩니다." },
       { id: "xlsx", label: "Excel", note: "문서 안의 표를 찾아 표마다 시트로 저장합니다." },
       { id: "csv", label: "CSV", note: "문서 안의 표를 찾아 표마다 파일로 저장합니다." },
@@ -74,24 +81,6 @@ const state = {
   nextId: 1,
 };
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-
-/** DOM 요소 생성 도우미 (문자열은 항상 textContent로 넣는다) */
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> & { class?: string } = {},
-  ...children: (Node | string | null | undefined)[]
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  const { class: className, ...rest } = props;
-  if (className) node.className = className;
-  Object.assign(node, rest);
-  for (const c of children) {
-    if (c != null) node.append(c);
-  }
-  return node;
-}
-
 function asError(e: unknown): CmdError {
   if (typeof e === "object" && e !== null && "message" in e) return e as CmdError;
   return { kind: "other", message: String(e) };
@@ -108,6 +97,7 @@ async function addFiles(paths: string[]) {
     id: state.nextId++,
     path,
     name: baseName(path),
+    range: "",
     status: "loading",
     outputs: [],
     warnings: [],
@@ -126,7 +116,8 @@ async function inspect(file: FileItem) {
     file.message = undefined;
     render();
     try {
-      file.thumb = await invoke<string>("render_thumbnail", { path: file.path, password: file.password ?? null, page: 0, width: 132 });
+      const [thumb] = await invoke<(string | null)[]>("render_thumbnails", { path: file.path, password: file.password ?? null, pages: [0], width: 132 });
+      file.thumb = thumb ?? undefined;
       render();
     } catch {
       // 미리보기는 없어도 된다
@@ -145,6 +136,30 @@ async function inspect(file: FileItem) {
   }
 }
 
+const pagesLabel = (file: FileItem) => (file.range ? `${file.range} (${file.pages}쪽 중 ${parsePages(file.range, file.pages!)?.length ?? 0}쪽)` : `전체 ${file.pages}쪽`);
+
+async function choosePages(file: FileItem) {
+  const opened = () => state.files.filter((f) => f.pages !== undefined);
+  const result = await pickPages({ path: file.path, name: file.name, password: file.password, pages: file.pages!, range: file.range }, opened().length > 1);
+  if (!result) return;
+  const skipped: string[] = [];
+  for (const f of result.applyToAll ? opened() : [file]) {
+    const n = parsePages(result.range, f.pages!)?.length ?? 0;
+    // 쪽수가 모자라 고를 페이지가 없는 파일은 원래 범위를 그대로 둔다
+    if (n === 0) skipped.push(f.name);
+    else f.range = normalizeRange(result.range, f.pages!);
+  }
+  showNotice(skipped.length > 0 ? `쪽수가 모자라 범위를 적용하지 못한 파일: ${skipped.join(", ")}` : null);
+  render();
+  // 목록을 새로 그리면서 잃은 포커스를 되돌린다
+  $("file-list").querySelector<HTMLElement>(`[data-pick-id="${file.id}"]`)?.focus();
+}
+
+function showNotice(message: string | null) {
+  $("notice").hidden = message === null;
+  $("notice").textContent = message ?? "";
+}
+
 function fileRow(file: FileItem): HTMLLIElement {
   const thumb = el("div", { class: "thumb" }, file.thumb ? null : file.status === "locked" ? "잠김" : "PDF");
   if (file.thumb) thumb.style.backgroundImage = `url("${file.thumb}")`;
@@ -157,7 +172,7 @@ function fileRow(file: FileItem): HTMLLIElement {
       main.append(el("div", { class: "file-meta" }, "여는 중…"));
       break;
     case "ready":
-      main.append(el("div", { class: "file-meta" }, `${file.pages}쪽`));
+      main.append(el("div", { class: "file-meta" }, pagesLabel(file)));
       break;
     case "locked": {
       main.append(el("div", { class: "file-meta err" }, file.message ?? ""));
@@ -203,6 +218,13 @@ function fileRow(file: FileItem): HTMLLIElement {
       break;
   }
 
+  if (file.range && (file.status === "done" || file.status === "error")) main.append(el("div", { class: "file-meta" }, pagesLabel(file)));
+  if (!state.busy && (file.pages ?? 0) > 1) {
+    const pick = el("button", { class: "btn small", title: pagesLabel(file) }, "페이지 선택");
+    pick.dataset.pickId = String(file.id);
+    pick.addEventListener("click", () => void choosePages(file));
+    side.prepend(pick);
+  }
   if (!state.busy) {
     const remove = el("button", { class: "icon-btn", title: "목록에서 제거", ariaLabel: `${file.name} 제거` }, "×");
     remove.addEventListener("click", () => {
@@ -239,7 +261,7 @@ function renderFormats() {
     ),
   );
   const current = FORMATS.flatMap((g) => g.items).find((f) => f.id === state.settings.format)!;
-  $("format-note").textContent = current.note;
+  $("format-note").textContent = current.id === "pdf" && !state.ocrAvailable ? "이 형식을 쓰려면 Tesseract를 설치해야 합니다." : current.note;
 }
 
 function renderOptions() {
@@ -254,7 +276,7 @@ function renderOptions() {
   const pptxExact = s.format === "pptx" && s.pptxMode === "exact";
   const tags = new Set<string>();
   if (isImage) tags.add("image");
-  else if (!pptxExact) tags.add("document");
+  else if (!pptxExact && s.format !== "pdf") tags.add("document");
   if (s.format === "jpg" || pptxExact) tags.add("jpg");
   if (s.format === "pptx") tags.add("pptx");
   if (pptxExact) tags.add("pptx-exact");
@@ -264,7 +286,7 @@ function renderOptions() {
   const badge = $("ocr-badge");
   badge.textContent = state.ocrAvailable ? "사용 가능" : "Tesseract 없음";
   badge.className = `badge ${state.ocrAvailable ? "on" : "off"}`;
-  renderOcrLangs(tags.has("document") && s.ocr !== "off" && state.ocrAvailable);
+  renderOcrLangs(((tags.has("document") && s.ocr !== "off") || s.format === "pdf") && state.ocrAvailable);
 }
 
 function renderOcrLangs(visible: boolean) {
@@ -297,14 +319,13 @@ function update(patch: Partial<Settings>) {
 
 // ── 변환 ─────────────────────────────────────────────────────
 
-const pageSpec = () => $<HTMLInputElement>("pages").value.trim();
-const currentKey = () => JSON.stringify([resultKey(state.settings, currentLangs()), pageSpec()]);
+/** 지금 설정으로 이 파일을 변환한 결과를 나타내는 키 */
+const currentKey = (file: FileItem) => JSON.stringify([resultKey(state.settings, currentLangs()), file.range]);
 
 /** 변환 버튼을 누르면 처리할 파일. 같은 설정으로 이미 끝낸 파일은 빼고, 남은 것이 없으면 끝낸 파일을 다시 변환한다. */
 function convertTargets(): { files: FileItem[]; again: boolean } {
   const opened = state.files.filter((f) => f.pages !== undefined);
-  const key = currentKey();
-  const pending = opened.filter((f) => f.status === "ready" || f.status === "error" || (f.status === "done" && f.doneKey !== key));
+  const pending = opened.filter((f) => f.status === "ready" || f.status === "error" || (f.status === "done" && f.doneKey !== currentKey(f)));
   if (pending.length > 0) return { files: pending, again: false };
   const done = opened.filter((f) => f.status === "done");
   return { files: done, again: done.length > 0 };
@@ -314,8 +335,9 @@ async function convert() {
   const targets = convertTargets().files;
   if (targets.length === 0 || state.busy) return;
   state.busy = true;
-  const key = currentKey();
+  const keys = targets.map(currentKey);
   const s = state.settings;
+  showNotice(null);
   for (const f of targets) {
     f.status = "working";
     f.progress = 0;
@@ -327,12 +349,11 @@ async function convert() {
   render();
 
   const request = {
-    files: targets.map((f) => ({ path: f.path, password: f.password ?? null })),
+    files: targets.map((f) => ({ path: f.path, password: f.password ?? null, pages: f.range || null })),
     format: s.format,
     options: {
       dpi: s.dpi,
       jpegQuality: s.jpegQuality,
-      pages: pageSpec() || null,
       ocr: s.ocr,
       ocrLang: currentLangs().join("+"),
       pptxMode: s.pptxMode,
@@ -362,7 +383,7 @@ async function convert() {
         f.message = r.error.message;
       } else {
         f.status = "done";
-        f.doneKey = key;
+        f.doneKey = keys[i];
         f.outputs = r.outputs;
         f.warnings = r.warnings;
       }
@@ -446,7 +467,6 @@ async function init() {
   });
   $("quality").addEventListener("change", () => update({ jpegQuality: Number($<HTMLInputElement>("quality").value) }));
   $("ocr").addEventListener("change", () => update({ ocr: $<HTMLSelectElement>("ocr").value as Settings["ocr"] }));
-  $("pages").addEventListener("input", render);
   $("ocr-lang-list").replaceChildren(
     ...OCR_LANGS.map((lang) => {
       const box = el("input", { type: "checkbox", id: `lang-${lang.id}` });

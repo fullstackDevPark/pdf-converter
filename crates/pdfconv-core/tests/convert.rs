@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::OnceLock;
 
-use pdfconv_core::{Engine, Format, Job, Options, PptxMode, TesseractCli};
+use pdfconv_core::{Engine, Format, Job, OcrMode, Options, PptxMode, TesseractCli};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -16,11 +16,27 @@ fn sample() -> PathBuf {
     root().join("tests/fixtures/sample.pdf")
 }
 
+fn bundled_tesseract() -> PathBuf {
+    root().join("src-tauri/resources/tesseract")
+}
+
+/// CI에서 OCR 테스트가 조용히 건너뛰어지지 않게 한다.
+/// PDFCONV_EXPECT_OCR=bundled면 동봉한 것을, system이면 설치본을 써야 한다.
+#[test]
+fn expected_ocr_is_available() {
+    let Ok(expected) = std::env::var("PDFCONV_EXPECT_OCR") else { return };
+    let cli = TesseractCli::discover(&[bundled_tesseract()]).expect("Tesseract를 찾지 못함");
+    assert_eq!(cli.exe.starts_with(bundled_tesseract()), expected == "bundled", "{:?}", cli.exe);
+    assert!(cli.missing_langs("kor+eng").is_empty(), "{:?}", cli.langs);
+}
+
 /// pdfium 바인딩은 프로세스당 한 번만 만들 수 있다.
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
-        Engine::new(&[root().join("src-tauri/resources/pdfium")], TesseractCli::discover(&[])).expect("pdfium을 불러올 수 없음")
+        // 동봉용 Tesseract를 모아 두었으면 설치본보다 먼저 시험한다
+        let ocr = TesseractCli::discover(&[bundled_tesseract()]);
+        Engine::new(&[root().join("src-tauri/resources/pdfium")], ocr).expect("pdfium을 불러올 수 없음")
     })
 }
 
@@ -43,6 +59,18 @@ fn inspect_reports_pages() {
     let info = engine().inspect(&sample(), None).unwrap();
     assert_eq!(info.page_count, 2);
     assert!((info.width - 595.0).abs() < 2.0);
+}
+
+#[test]
+fn thumbnails_render_requested_pages() {
+    let pngs = engine().thumbnails(&sample(), None, &[1, 9, 0], 120).unwrap();
+    assert_eq!(pngs.len(), 3);
+    assert!(pngs[1].is_none(), "없는 쪽만 빠져야 한다");
+    assert_ne!(pngs[0], pngs[2]);
+    for png in pngs.iter().flatten() {
+        let img = image::load_from_memory(png).unwrap();
+        assert!((118..=122).contains(&img.width()), "{}", img.width());
+    }
 }
 
 #[test]
@@ -142,7 +170,7 @@ fn cancel_stops_conversion() {
 fn scanned_page_goes_through_ocr() {
     let dir = tempfile::tempdir().unwrap();
     let scanned = dir.path().join("scanned.pdf");
-    engine().make_scanned_copy(&sample(), 0, 200.0, &scanned).unwrap();
+    engine().make_scanned_copy(&sample(), 0, 200.0, 0, 0.0, &scanned).unwrap();
 
     let (_d, out) = convert(&scanned, Format::Txt, Options::default());
     let text = std::fs::read_to_string(&out.outputs[0]).unwrap();
@@ -161,9 +189,71 @@ fn scanned_page_goes_through_ocr() {
     assert!(out.warnings.iter().any(|w| w.contains("xxx")), "{:?}", out.warnings);
 }
 
+#[test]
+fn searchable_pdf_keeps_look_and_places_text() {
+    if !engine().ocr_langs().iter().any(|l| l == "kor") || !engine().ocr_langs().iter().any(|l| l == "eng") {
+        eprintln!("Tesseract 한국어·영어 데이터가 없어 검증을 건너뜀");
+        return;
+    }
+    let original = engine().find_text(&sample(), 0, "보고서").unwrap().expect("견본에 보고서가 있어야 한다");
+    for (rotation, margin) in [(0, 0.0), (90, 0.0), (180, 40.0), (270, 40.0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let scanned = dir.path().join("스캔.pdf");
+        engine().make_scanned_copy(&sample(), 0, 200.0, rotation, margin, &scanned).unwrap();
+        assert!(engine().find_text(&scanned, 0, "보고서").unwrap().is_none());
+
+        let (_d, out) = convert(&scanned, Format::Pdf, Options::default());
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(out.outputs[0].ends_with("스캔_ocr.pdf"));
+
+        // 글자가 원래 보이는 자리에 놓인다
+        let found = engine().find_text(&out.outputs[0], 0, "보고서").unwrap().unwrap_or_else(|| panic!("{rotation}도: 글자층 없음"));
+        assert!(
+            (found.center_x() - original.center_x()).abs() < 8.0 && (found.center_y() - original.center_y()).abs() < 8.0,
+            "{rotation}도: {found:?} / {original:?}"
+        );
+        // 조각난 음절이 아니라 온전한 단어로 들어간다
+        let (_d, txt) = convert(&out.outputs[0], Format::Txt, Options { ocr: OcrMode::Off, ..Options::default() });
+        let txt = std::fs::read_to_string(&txt.outputs[0]).unwrap();
+        for word in ["보고서", "변환기를 시험하기 위한 견본 문서입니다", "올바르게 하나로 묶이는지 확인합니다"] {
+            assert!(txt.contains(word), "{rotation}도: '{word}' 없음\n{txt}");
+        }
+        // 보이는 모습은 그대로다
+        let look = |p: &Path| engine().thumbnails(p, None, &[0], 600).unwrap().remove(0).unwrap();
+        assert!(look(&scanned) == look(&out.outputs[0]), "{rotation}도: 모양이 바뀜");
+
+        // 다시 변환하면 할 일이 없다
+        let (_d, again) = convert(&out.outputs[0], Format::Pdf, Options::default());
+        assert!(again.outputs.is_empty() && again.warnings.len() == 1, "{again:?}");
+    }
+}
+
+#[test]
+fn searchable_pdf_of_blank_scan_makes_no_file() {
+    if !engine().ocr_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let blank = dir.path().join("빈 쪽.pdf");
+    engine().make_blank_scan(&blank).unwrap();
+    let (_d, out) = convert(&blank, Format::Pdf, Options::default());
+    assert!(out.outputs.is_empty());
+    assert!(out.warnings[0].contains("글자를 찾지 못해"), "{:?}", out.warnings);
+}
+
+#[test]
+fn searchable_pdf_skips_text_documents() {
+    if !engine().ocr_available() {
+        return;
+    }
+    let (_d, out) = convert(&sample(), Format::Pdf, Options::default());
+    assert!(out.outputs.is_empty());
+    assert!(out.warnings[0].contains("이미 검색할 수 있는"), "{:?}", out.warnings);
+}
+
 // ── 합성 IR로 확인하는 회귀 테스트 (pdfium 불필요) ─────────────────
 
-use pdfconv_core::model::{Block, DocumentIr, Line, PageIr, Paragraph, Rect, Span, Table};
+use pdfconv_core::model::{Block, DocumentIr, ImageBlock, Line, PageIr, Paragraph, Rect, Span, Table};
 
 fn tiny_doc(width: f32, height: f32, text: &str) -> DocumentIr {
     let bbox = Rect::new(2.0, 2.0, width - 2.0, 12.0);
@@ -207,4 +297,110 @@ fn markdown_and_csv_neutralise_markup() {
     let csv = std::fs::read_to_string(&path).unwrap();
     // 수식처럼 보이는 셀은 무력화하고, 음수는 그대로 둔다
     assert!(csv.contains("'=1+1,-5"), "{csv}");
+}
+
+/// 요소 이름(접두어 포함)과 속성 목록. XML이 올바르지 않으면 패닉한다.
+fn xml_elements(xml: &str) -> Vec<(String, std::collections::HashMap<String, String>)> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut out = Vec::new();
+    loop {
+        match reader.read_event().unwrap_or_else(|e| panic!("잘못된 XML: {e}")) {
+            Event::Eof => return out,
+            Event::Start(e) | Event::Empty(e) => {
+                let attrs = e.attributes().map(|a| a.unwrap()).map(|a| (a.key.as_ref().to_string(), a.value.to_string())).collect();
+                out.push((e.name().as_ref().to_string(), attrs));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_hwpx(path: &Path) -> String {
+    // mimetype은 첫 항목이고 압축하지 않아야 한다
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(&bytes[30..38], b"mimetype");
+    assert_eq!(&bytes[38..57], b"application/hwp+zip");
+
+    for name in ["version.xml", "settings.xml", "META-INF/container.xml", "META-INF/manifest.xml"] {
+        assert!(!xml_elements(&zip_entry(path, name)).is_empty());
+    }
+    let header = xml_elements(&zip_entry(path, "Contents/header.xml"));
+    let section_xml = zip_entry(path, "Contents/section0.xml");
+    let section = xml_elements(&section_xml);
+    let package = xml_elements(&zip_entry(path, "Contents/content.hpf"));
+    let ids = |list: &[(String, std::collections::HashMap<String, String>)], tag: &str| -> Vec<String> {
+        list.iter().filter(|(n, _)| n == tag).map(|(_, a)| a["id"].clone()).collect()
+    };
+
+    // 본문이 참조하는 번호는 모두 header.xml에 있고, 목록 개수가 맞아야 한다
+    for (attr, tag, list) in [
+        ("charPrIDRef", "hh:charPr", "hh:charProperties"),
+        ("paraPrIDRef", "hh:paraPr", "hh:paraProperties"),
+        ("styleIDRef", "hh:style", "hh:styles"),
+        ("borderFillIDRef", "hh:borderFill", "hh:borderFills"),
+    ] {
+        let known = ids(&header, tag);
+        assert_eq!(header.iter().find(|(n, _)| n == list).unwrap().1["itemCnt"], known.len().to_string(), "{list}");
+        for (name, attrs) in section.iter().chain(header.iter().filter(|(n, _)| n == "hh:style" || n == "hh:charPr")) {
+            if let Some(id) = attrs.get(attr) {
+                assert!(known.contains(id), "{name}의 {attr}={id}가 header.xml에 없음");
+            }
+        }
+    }
+    // 그림은 목록에 등록되어 있고 파일도 있어야 한다
+    for (_, img) in section.iter().filter(|(n, _)| n == "hc:img") {
+        let item = &package.iter().find(|(n, a)| n == "opf:item" && a["id"] == img["binaryItemIDRef"]).expect("등록되지 않은 그림").1;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        assert!(zip.by_name(&item["href"]).unwrap().size() > 0);
+    }
+    // 구역 설정은 첫 문단의 첫 run에 한 번만
+    assert_eq!(section.iter().filter(|(n, _)| n == "hp:secPr").count(), 1);
+    assert_eq!(section[1].0, "hp:p");
+    assert_eq!(section[3].0, "hp:secPr");
+    section_xml
+}
+
+#[test]
+fn hwpx_from_sample_is_consistent() {
+    let (_d, out) = convert(&sample(), Format::Hwpx, Options::default());
+    let section = check_hwpx(&out.outputs[0]);
+    assert!(section.contains("분기 실적 보고서") && section.contains("<hp:tbl "));
+    assert_eq!(section.matches(r#"pageBreak="1""#).count(), 1, "두 쪽이면 쪽 나눔은 한 번");
+}
+
+#[test]
+fn hwpx_covers_blocks_escapes_and_blank_pages() {
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgb8(40, 20).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut doc = tiny_doc(300.0, 300.0, "<제1장> A&B\u{1}\u{FFFF}");
+    let image = |ext| Block::Image(ImageBlock { bbox: Rect::new(10.0, 100.0, 900.0, 500.0), data: png.clone(), ext, width_px: 40, height_px: 20 });
+    doc.pages[0].blocks.extend([image("png"), image("jpeg")]);
+    let blank = PageIr { index: 1, blocks: vec![], ..doc.pages[0].clone() };
+    let last = PageIr { index: 3, ..doc.pages[0].clone() };
+    doc.pages.extend([blank.clone(), blank.clone(), last, blank]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.hwpx");
+    pdfconv_core::export::hwpx::write_hwpx(std::fs::File::create(&path).unwrap(), &doc).unwrap();
+    let section = check_hwpx(&path);
+    assert!(section.contains("&lt;제1장&gt; A&amp;B<") && section.contains("&lt;표 1&gt;"));
+    assert_eq!(section.matches(r#"pageBreak="1""#).count(), 4, "다섯 쪽이면 쪽 나눔은 네 번");
+    assert_eq!(section.matches("<hp:pic ").count(), 4);
+
+    assert!(section.contains(r#"landscape="WIDELY" width="30000" height="30000""#));
+
+    // 어절 단위 줄바꿈
+    assert!(!zip_entry(&path, "Contents/header.xml").contains(r#"breakNonLatinWord="KEEP_WORD""#));
+
+    // 가로 용지
+    pdfconv_core::export::hwpx::write_hwpx(std::fs::File::create(&path).unwrap(), &tiny_doc(842.0, 595.0, "가로")).unwrap();
+    assert!(check_hwpx(&path).contains(r#"landscape="NARROWLY" width="59500" height="84200""#));
+
+    // 빈 문서와 빈 첫 쪽
+    for n in [0, 2] {
+        let empty = DocumentIr { pages: doc.pages[1..1 + n].to_vec(), warnings: vec![] };
+        pdfconv_core::export::hwpx::write_hwpx(std::fs::File::create(&path).unwrap(), &empty).unwrap();
+        assert_eq!(check_hwpx(&path).matches(r#"pageBreak="1""#).count(), n.saturating_sub(1));
+    }
 }

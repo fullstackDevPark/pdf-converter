@@ -5,6 +5,7 @@ pub mod extract;
 pub mod model;
 pub mod ocr;
 pub mod pdf;
+mod textlayer;
 
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
@@ -58,10 +59,13 @@ pub enum Format {
     Png,
     Jpg,
     Webp,
+    /// 스캔본에 글자층을 넣은 검색 가능한 PDF
+    Pdf,
     Txt,
     Markdown,
     Html,
     Docx,
+    Hwpx,
     Pptx,
     Xlsx,
     Csv,
@@ -73,10 +77,12 @@ impl Format {
             Format::Png => "png",
             Format::Jpg => "jpg",
             Format::Webp => "webp",
+            Format::Pdf => "pdf",
             Format::Txt => "txt",
             Format::Markdown => "md",
             Format::Html => "html",
             Format::Docx => "docx",
+            Format::Hwpx => "hwpx",
             Format::Pptx => "pptx",
             Format::Xlsx => "xlsx",
             Format::Csv => "csv",
@@ -92,10 +98,12 @@ impl Format {
             "png" => Format::Png,
             "jpg" | "jpeg" => Format::Jpg,
             "webp" => Format::Webp,
+            "pdf" => Format::Pdf,
             "txt" | "text" => Format::Txt,
             "md" | "markdown" => Format::Markdown,
             "html" | "htm" => Format::Html,
             "docx" | "word" => Format::Docx,
+            "hwpx" | "hwp" => Format::Hwpx,
             "pptx" | "ppt" => Format::Pptx,
             "xlsx" | "excel" => Format::Xlsx,
             "csv" => Format::Csv,
@@ -251,29 +259,69 @@ impl Engine {
         Ok(PdfInfo { page_count: n, width, height })
     }
 
-    /// 미리보기용 PNG (가로 `width_px`)
-    pub fn thumbnail(&self, path: &Path, password: Option<&str>, page: usize, width_px: u32) -> Result<Vec<u8>> {
+    /// 미리보기용 PNG (가로 `width_px`). 여러 쪽을 한 번에 요청하면 문서를 한 번만 연다.
+    /// 그리지 못한 쪽은 None이라 나머지 쪽에 영향을 주지 않는다.
+    pub fn thumbnails(&self, path: &Path, password: Option<&str>, pages: &[usize], width_px: u32) -> Result<Vec<Option<Vec<u8>>>> {
         let doc = self.open(path, password)?;
-        let page = doc.pages().get(page as i32)?;
-        let dpi = (width_px as f32 / page.width().value * 72.0).clamp(8.0, 300.0);
-        let img = pdf::render_page(&page, dpi)?;
-        let mut out = Vec::new();
-        image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)?;
-        Ok(out)
+        let render = |p: usize| -> Result<Vec<u8>> {
+            let page = doc.pages().get(p as i32)?;
+            let dpi = (width_px as f32 / page.width().value * 72.0).clamp(8.0, 300.0);
+            let img = pdf::render_page(&page, dpi)?;
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)?;
+            Ok(out)
+        };
+        Ok(pages.iter().map(|&p| render(p).ok()).collect())
     }
 
     /// 테스트용: 한 페이지를 이미지로만 이루어진(스캔본 같은) PDF로 저장한다.
+    /// 보이는 모습은 같게 두고 내부적으로 `rotation`도 회전시키고, 바깥에 `margin` pt를 덧붙인 뒤 CropBox로 잘라 낸다.
     #[doc(hidden)]
-    pub fn make_scanned_copy(&self, src: &Path, page: usize, dpi: f32, dest: &Path) -> Result<()> {
+    pub fn make_scanned_copy(&self, src: &Path, page: usize, dpi: f32, rotation: u16, margin: f32, dest: &Path) -> Result<()> {
         let doc = self.open(src, None)?;
         let page = doc.pages().get(page as i32)?;
-        let (w, h) = (page.width(), page.height());
         let img = image::DynamicImage::ImageRgb8(pdf::render_page(&page, dpi)?);
+        let (w, h) = (page.width().value, page.height().value);
+        // 페이지를 시계 방향으로 돌려 보여 주므로 이미지는 반대로 돌려 둔다
+        let (img, rotation, w, h) = match rotation {
+            90 => (img.rotate270(), PdfPageRenderRotation::Degrees90, h, w),
+            180 => (img.rotate180(), PdfPageRenderRotation::Degrees180, w, h),
+            270 => (img.rotate90(), PdfPageRenderRotation::Degrees270, h, w),
+            _ => (img, PdfPageRenderRotation::None, w, h),
+        };
+        let pt = PdfPoints::new;
         let mut out = self.pdfium.create_new_pdf()?;
-        let mut new_page = out.pages_mut().create_page_at_end(PdfPagePaperSize::Custom(w, h))?;
-        new_page.objects_mut().create_image_object(PdfPoints::new(0.0), PdfPoints::new(0.0), &img, Some(w), Some(h))?;
+        let mut new_page = out.pages_mut().create_page_at_end(PdfPagePaperSize::Custom(pt(w + 2.0 * margin), pt(h + 2.0 * margin)))?;
+        new_page.objects_mut().create_image_object(pt(margin), pt(margin), &img, Some(pt(w)), Some(pt(h)))?;
+        new_page.set_rotation(rotation);
+        if margin > 0.0 {
+            new_page.boundaries_mut().set_crop(PdfRect::new(pt(margin), pt(margin), pt(margin + h), pt(margin + w)))?;
+        }
         out.save_to_file(dest)?;
         Ok(())
+    }
+
+    /// 테스트용: 흰 이미지 한 장으로 된 PDF
+    #[doc(hidden)]
+    pub fn make_blank_scan(&self, dest: &Path) -> Result<()> {
+        let (w, h) = (PdfPoints::new(300.0), PdfPoints::new(400.0));
+        let white = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(600, 800, image::Rgb([255; 3])));
+        let mut out = self.pdfium.create_new_pdf()?;
+        let mut page = out.pages_mut().create_page_at_end(PdfPagePaperSize::Custom(w, h))?;
+        page.objects_mut().create_image_object(PdfPoints::ZERO, PdfPoints::ZERO, &white, Some(w), Some(h))?;
+        out.save_to_file(dest)?;
+        Ok(())
+    }
+
+    /// 테스트용: 페이지에서 `needle`의 글자들이 차지하는 영역
+    #[doc(hidden)]
+    pub fn find_text(&self, path: &Path, page: usize, needle: &str) -> Result<Option<model::Rect>> {
+        let doc = self.open(path, None)?;
+        let page = doc.pages().get(page as i32)?;
+        let glyphs: Vec<_> = pdf::extract_raw(&doc, &page, false)?.glyphs.into_iter().filter(|g| !g.ch.is_whitespace()).collect();
+        let needle: Vec<char> = needle.chars().collect();
+        let hit = glyphs.windows(needle.len()).find(|w| w.iter().map(|g| g.ch).eq(needle.iter().copied()));
+        Ok(hit.map(|w| w.iter().skip(1).fold(w[0].rect, |r, g| r.union(&g.rect))))
     }
 
     /// 디버깅용: 페이지의 글자를 pdfium 순서 그대로 보여 준다 (공백·줄바꿈은 기호로 표시).
@@ -314,6 +362,11 @@ impl Engine {
 
         if job.format.is_image() {
             return export::image::export(&doc, &pages, job, &stem, progress, check);
+        }
+
+        if job.format == Format::Pdf {
+            drop(doc);
+            return export::searchable::export(self, &pages, job, &stem, progress, check);
         }
 
         // "원본 그대로" PPTX는 페이지 이미지만 쓰므로 텍스트 추출과 OCR을 건너뛴다
@@ -363,6 +416,11 @@ impl Engine {
                 export::docx::write_docx(&path, &ir)?;
                 outcome.outputs.push(path);
             }
+            Format::Hwpx => {
+                let path = single("hwpx");
+                export::hwpx::write_hwpx(std::fs::File::create(&path)?, &ir)?;
+                outcome.outputs.push(path);
+            }
             Format::Pptx => {
                 let path = single("pptx");
                 let backgrounds = if job.options.pptx_mode == PptxMode::Exact {
@@ -404,7 +462,7 @@ impl Engine {
                     outcome.outputs.push(path);
                 }
             }
-            Format::Png | Format::Jpg | Format::Webp => unreachable!(),
+            Format::Png | Format::Jpg | Format::Webp | Format::Pdf => unreachable!(),
         }
         progress(Progress { stage: "저장", current: 1, total: 1 });
         Ok(outcome)

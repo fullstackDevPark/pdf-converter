@@ -44,6 +44,8 @@ pub struct RawPage {
     pub h_lines: Vec<HLine>,
     pub v_lines: Vec<VLine>,
     pub images: Vec<RawImage>,
+    /// 페이지에 놓인 이미지 넓이의 합(pt²). 디코딩하지 못한 이미지도 센다.
+    pub image_area: f32,
 }
 
 pub fn render_page(page: &PdfPage, dpi: f32) -> Result<RgbImage> {
@@ -106,6 +108,20 @@ impl Mapper {
     }
 }
 
+/// 화면에 보이는 모습 그대로 만든 `lw`×`lh` pt 크기의 쪽(왼쪽 아래 원점)을
+/// 이 페이지에 정확히 겹치는 변환. 회전과 CropBox를 되돌린다. (`Mapper::point`의 역변환)
+pub fn overlay_matrix(page: &PdfPage, lw: f32, lh: f32) -> PdfMatrix {
+    let m = Mapper::new(page);
+    let (sx, sy) = (page.width().value / lw.max(1.0), page.height().value / lh.max(1.0));
+    let (a, b, c, d, e, f) = match m.rotation {
+        PdfPageRenderRotation::None => (sx, 0.0, 0.0, sy, 0.0, 0.0),
+        PdfPageRenderRotation::Degrees90 => (0.0, sx, -sy, 0.0, m.w0, 0.0),
+        PdfPageRenderRotation::Degrees180 => (-sx, 0.0, 0.0, -sy, m.w0, m.h0),
+        PdfPageRenderRotation::Degrees270 => (0.0, -sx, sy, 0.0, 0.0, m.h0),
+    };
+    PdfMatrix::new(a, b, c, d, e + m.ox, f + m.oy)
+}
+
 /// 디버깅용: 페이지에 쓰인 글꼴 이름과 굵기
 pub fn debug_fonts(page: &PdfPage) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
@@ -157,13 +173,25 @@ pub fn extract_raw(doc: &PdfDocument, page: &PdfPage, with_images: bool) -> Resu
     let mut h_lines = Vec::new();
     let mut v_lines = Vec::new();
     let mut images = Vec::new();
+    let mut image_area = 0.0f32;
     for object in page.objects().iter() {
         if let Some(path) = object.as_path_object() {
             collect_lines(path, &object, &m, &mut h_lines, &mut v_lines);
-        } else if with_images {
-            if let Some(img) = object.as_image_object() {
-                let Ok(q) = object.bounds() else { continue };
-                let rect = m.pdf_rect(&q.to_rect());
+        } else if let Some(form) = object.as_x_object_form_object() {
+            // 스캔 이미지를 폼 객체로 한 번 감싼 PDF도 있다
+            let Ok(matrix) = object.matrix() else { continue };
+            let scale = (matrix.a() * matrix.d() - matrix.b() * matrix.c()).abs();
+            for child in form.iter().filter(|c| c.as_image_object().is_some()) {
+                if let Ok(q) = child.bounds() {
+                    let r = q.to_rect();
+                    image_area += (r.width().value * r.height().value).abs() * scale;
+                }
+            }
+        } else if let Some(img) = object.as_image_object() {
+            let Ok(q) = object.bounds() else { continue };
+            let rect = m.pdf_rect(&q.to_rect());
+            image_area += rect.width() * rect.height();
+            if with_images {
                 // 너무 작은 장식 이미지는 건너뛴다
                 if rect.width() < 6.0 || rect.height() < 6.0 || images.len() >= 200 {
                     continue;
@@ -178,7 +206,7 @@ pub fn extract_raw(doc: &PdfDocument, page: &PdfPage, with_images: bool) -> Resu
         }
     }
 
-    Ok(RawPage { width, height, glyphs, h_lines, v_lines, images })
+    Ok(RawPage { width, height, glyphs, h_lines, v_lines, images, image_area })
 }
 
 /// 경로 객체에서 수평·수직 선분을 모은다. 얇은 사각형(채워진 선)과 사각형 테두리도 선으로 취급한다.

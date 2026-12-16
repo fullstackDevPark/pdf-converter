@@ -73,13 +73,20 @@ async fn inspect_pdf(state: State<'_, AppState>, path: String, password: Option<
     blocking(move || Ok(engine.inspect(&PathBuf::from(path), password.as_deref())?)).await
 }
 
-/// 미리보기 이미지를 data URL로 돌려준다.
+/// 한 번에 그릴 수 있는 미리보기 수
+const MAX_THUMBNAILS: usize = 12;
+
+/// 미리보기 이미지들을 data URL로 돌려준다. `pages`는 0부터 시작하고, 그리지 못한 쪽은 null이다.
 #[tauri::command]
-async fn render_thumbnail(state: State<'_, AppState>, path: String, password: Option<String>, page: usize, width: u32) -> Result<String, CmdError> {
+async fn render_thumbnails(state: State<'_, AppState>, path: String, password: Option<String>, pages: Vec<usize>, width: u32) -> Result<Vec<Option<String>>, CmdError> {
+    if pages.len() > MAX_THUMBNAILS {
+        return Err(other(format!("미리보기는 한 번에 {MAX_THUMBNAILS}쪽까지 요청할 수 있습니다")));
+    }
     let engine = engine(&state)?;
     blocking(move || {
-        let png = engine.thumbnail(&PathBuf::from(path), password.as_deref(), page, width.clamp(32, 1200))?;
-        Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
+        let images = engine.thumbnails(&PathBuf::from(path), password.as_deref(), &pages, width.clamp(32, 1200))?;
+        let to_url = |png: Vec<u8>| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
+        Ok(images.into_iter().map(|png| png.map(to_url)).collect())
     })
     .await
 }
@@ -89,6 +96,8 @@ async fn render_thumbnail(state: State<'_, AppState>, path: String, password: Op
 struct FileRequest {
     path: String,
     password: Option<String>,
+    /// 변환할 페이지 범위. None이면 전체
+    pages: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +148,7 @@ async fn start_convert(app: AppHandle, state: State<'_, AppState>, request: Conv
             };
             let mut options = request.options.clone();
             options.password = file.password;
+            options.pages = file.pages;
             let job = Job { input, output_dir, format: request.format, options };
             let app = app.clone();
             let progress = move |p: pdfconv_core::Progress| {
@@ -192,7 +202,7 @@ pub fn run() {
             app.manage(AppState { engine, cancel: Arc::new(AtomicBool::new(false)), busy: AtomicBool::new(false) });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engine_status, inspect_pdf, render_thumbnail, start_convert, cancel_convert])
+        .invoke_handler(tauri::generate_handler![engine_status, inspect_pdf, render_thumbnails, start_convert, cancel_convert])
         .run(tauri::generate_context!())
         .expect("앱을 시작하지 못했습니다");
 }

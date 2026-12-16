@@ -1,6 +1,6 @@
 /** 앱을 다시 열어도 유지되는 설정. 암호와 페이지 범위는 문서마다 다르므로 저장하지 않는다. */
 
-export const FORMAT_IDS = ["png", "jpg", "webp", "docx", "pptx", "xlsx", "csv", "txt", "markdown", "html"] as const;
+export const FORMAT_IDS = ["png", "jpg", "webp", "docx", "hwpx", "pdf", "pptx", "xlsx", "csv", "txt", "markdown", "html"] as const;
 export type FormatId = (typeof FORMAT_IDS)[number];
 
 export const IMAGE_FORMATS: readonly FormatId[] = ["png", "jpg", "webp"];
@@ -80,6 +80,8 @@ export function resultKey(s: Settings, langs: string[]): string {
   if (IMAGE_FORMATS.includes(s.format) || exact) {
     parts.push(s.dpi);
     if (s.format === "jpg" || exact) parts.push(s.jpegQuality);
+  } else if (s.format === "pdf") {
+    parts.push(langs);
   } else {
     parts.push(s.ocr);
     if (s.ocr !== "off") parts.push(langs);
