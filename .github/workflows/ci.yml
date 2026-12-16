@@ -1,0 +1,96 @@
+name: ci
+
+# 세 OS에서 테스트하고 설치 파일을 만들어 본다. 릴리스는 만들지 않는다.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            ocr: bundled
+          - os: windows-latest
+            ocr: bundled
+          - os: ubuntu-22.04
+            ocr: system
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux 빌드 의존성
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf tesseract-ocr tesseract-ocr-kor
+      - name: Tesseract 설치 (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tesseract tesseract-lang dylibbundler
+      - name: Tesseract 설치 (Windows)
+        if: runner.os == 'Windows'
+        run: choco install tesseract --no-progress -y
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - run: pnpm install --frozen-lockfile
+      - name: pdfium 내려받기
+        run: ./scripts/fetch-pdfium.sh
+      - name: Tesseract 동봉
+        run: ./scripts/bundle-tesseract.sh
+      - name: 동봉한 Tesseract가 Homebrew에 기대지 않는지 확인
+        if: runner.os == 'macOS'
+        run: |
+          cd src-tauri/resources/tesseract
+          if otool -L tesseract libs/*.dylib | grep -E "^\s+(/opt/homebrew|/usr/local)"; then
+            echo "설치된 라이브러리를 참조합니다" >&2
+            exit 1
+          fi
+
+      - name: 화면 빌드와 테스트
+        run: pnpm build && pnpm test
+      - name: 엔진 테스트
+        run: cargo test -p pdfconv-core
+        env:
+          PDFCONV_EXPECT_OCR: ${{ matrix.ocr }}
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: 설치 파일 만들기
+        run: pnpm tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdf-converter-${{ runner.os }}
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+            target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
+            target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 7

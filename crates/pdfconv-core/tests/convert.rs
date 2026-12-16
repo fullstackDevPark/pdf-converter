@@ -16,11 +16,27 @@ fn sample() -> PathBuf {
     root().join("tests/fixtures/sample.pdf")
 }
 
+fn bundled_tesseract() -> PathBuf {
+    root().join("src-tauri/resources/tesseract")
+}
+
+/// CI에서 OCR 테스트가 조용히 건너뛰어지지 않게 한다.
+/// PDFCONV_EXPECT_OCR=bundled면 동봉한 것을, system이면 설치본을 써야 한다.
+#[test]
+fn expected_ocr_is_available() {
+    let Ok(expected) = std::env::var("PDFCONV_EXPECT_OCR") else { return };
+    let cli = TesseractCli::discover(&[bundled_tesseract()]).expect("Tesseract를 찾지 못함");
+    assert_eq!(cli.exe.starts_with(bundled_tesseract()), expected == "bundled", "{:?}", cli.exe);
+    assert!(cli.missing_langs("kor+eng").is_empty(), "{:?}", cli.langs);
+}
+
 /// pdfium 바인딩은 프로세스당 한 번만 만들 수 있다.
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
-        Engine::new(&[root().join("src-tauri/resources/pdfium")], TesseractCli::discover(&[])).expect("pdfium을 불러올 수 없음")
+        // 동봉용 Tesseract를 모아 두었으면 설치본보다 먼저 시험한다
+        let ocr = TesseractCli::discover(&[bundled_tesseract()]);
+        Engine::new(&[root().join("src-tauri/resources/pdfium")], ocr).expect("pdfium을 불러올 수 없음")
     })
 }
 
