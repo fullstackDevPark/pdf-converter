@@ -81,10 +81,19 @@ impl TesseractCli {
         Some(text.lines().skip(1).map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && l != "osd").collect())
     }
 
+    fn is_installed(&self, lang: &str) -> bool {
+        self.langs.iter().any(|l| l == lang)
+    }
+
     /// 요청 언어 중 설치된 것만 남긴다. (예: "kor+eng")
     pub fn usable_langs(&self, requested: &str) -> Option<String> {
-        let v: Vec<&str> = requested.split('+').map(str::trim).filter(|l| self.langs.iter().any(|a| a == l)).collect();
+        let v: Vec<&str> = split_langs(requested).filter(|l| self.is_installed(l)).collect();
         (!v.is_empty()).then(|| v.join("+"))
+    }
+
+    /// 요청 언어 중 설치되지 않아 쓰지 못하는 것
+    pub fn missing_langs<'a>(&self, requested: &'a str) -> Vec<&'a str> {
+        split_langs(requested).filter(|l| !self.is_installed(l)).collect()
     }
 
     /// 페이지 이미지를 인식해 문단 목록(좌표 단위 pt)을 돌려준다.
@@ -148,10 +157,17 @@ impl TesseractCli {
     }
 }
 
+fn split_langs(spec: &str) -> impl Iterator<Item = &str> {
+    spec.split('+').map(str::trim).filter(|l| !l.is_empty())
+}
+
+/// 한 줄을 이루는 단어와 그 위치
+type Words = Vec<(Rect, String)>;
+
 /// Tesseract TSV → 문단. `scale`: 픽셀 → pt 배율.
 pub fn parse_tsv(tsv: &str, scale: f32) -> Vec<Paragraph> {
     // (block, par) → line → 단어들
-    let mut paras: BTreeMap<(u32, u32), BTreeMap<u32, Vec<(Rect, String)>>> = BTreeMap::new();
+    let mut paras: BTreeMap<(u32, u32), BTreeMap<u32, Words>> = BTreeMap::new();
     for row in tsv.lines().skip(1) {
         let cols: Vec<&str> = row.splitn(12, '\t').collect();
         if cols.len() < 12 || cols[0] != "5" {
@@ -202,6 +218,15 @@ pub fn parse_tsv(tsv: &str, scale: f32) -> Vec<Paragraph> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_requested_langs_by_availability() {
+        let cli = TesseractCli { exe: PathBuf::new(), tessdata: None, langs: vec!["eng".into(), "kor".into()] };
+        assert_eq!(cli.usable_langs("kor+jpn+eng").as_deref(), Some("kor+eng"));
+        assert_eq!(cli.missing_langs("kor+jpn+eng"), ["jpn"]);
+        assert_eq!(cli.usable_langs("jpn"), None);
+        assert!(cli.missing_langs("kor+eng").is_empty());
+    }
 
     #[test]
     fn parses_words_into_lines_and_paragraphs() {

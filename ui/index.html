@@ -28,6 +28,7 @@
       </main>
 
       <aside class="panel">
+        <fieldset id="settings" class="settings">
         <section>
           <h2>변환 형식</h2>
           <div id="formats" class="formats"></div>
@@ -64,6 +65,11 @@
               <option value="off">사용 안 함</option>
             </select>
           </label>
+          <div id="ocr-langs" class="field" role="group" aria-label="인식할 언어" hidden>
+            <span>인식할 언어</span>
+            <div id="ocr-lang-list" class="checks"></div>
+            <p id="ocr-lang-note" class="field-note" hidden></p>
+          </div>
           <label class="field">
             <span>페이지 범위</span>
             <input id="pages" type="text" placeholder="전체 (예: 1-3, 5, 8-)" spellcheck="false" />
@@ -78,6 +84,7 @@
             <button id="reset-outdir" class="btn small ghost" hidden>초기화</button>
           </div>
         </section>
+        </fieldset>
 
         <footer class="actions">
           <div id="overall" class="overall" hidden>

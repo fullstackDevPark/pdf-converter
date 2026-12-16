@@ -154,6 +154,11 @@ fn scanned_page_goes_through_ocr() {
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     assert!(text.contains("보고서"), "{text}");
     assert!(text.contains("English"), "{text}");
+
+    // 설치되지 않은 언어는 빼고 인식하되 사용자에게 알린다
+    assert!(engine().ocr_langs().iter().any(|l| l == "kor"));
+    let (_d, out) = convert(&scanned, Format::Txt, Options { ocr_lang: "kor+xxx".into(), ..Default::default() });
+    assert!(out.warnings.iter().any(|w| w.contains("xxx")), "{:?}", out.warnings);
 }
 
 // ── 합성 IR로 확인하는 회귀 테스트 (pdfium 불필요) ─────────────────
