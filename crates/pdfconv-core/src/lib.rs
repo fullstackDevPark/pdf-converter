@@ -227,6 +227,11 @@ impl Engine {
         self.ocr.is_some()
     }
 
+    /// 설치된 OCR 언어 코드 (Tesseract가 없으면 빈 목록)
+    pub fn ocr_langs(&self) -> &[String] {
+        self.ocr.as_ref().map_or(&[], |t| &t.langs)
+    }
+
     fn open<'a>(&'a self, path: &Path, password: Option<&'a str>) -> Result<PdfDocument<'a>> {
         let password = password.filter(|p| !p.is_empty());
         // 한글 경로 등에서 안전하도록 파일을 직접 읽어 넘긴다

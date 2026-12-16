@@ -55,13 +55,15 @@ struct EngineStatus {
     ready: bool,
     error: Option<String>,
     ocr_available: bool,
+    /// 설치된 OCR 언어 (예: "kor", "eng")
+    ocr_langs: Vec<String>,
 }
 
 #[tauri::command]
 fn engine_status(state: State<AppState>) -> EngineStatus {
     match &state.engine {
-        Ok(e) => EngineStatus { ready: true, error: None, ocr_available: e.ocr_available() },
-        Err(msg) => EngineStatus { ready: false, error: Some(msg.clone()), ocr_available: false },
+        Ok(e) => EngineStatus { ready: true, error: None, ocr_available: e.ocr_available(), ocr_langs: e.ocr_langs().to_vec() },
+        Err(msg) => EngineStatus { ready: false, error: Some(msg.clone()), ocr_available: false, ocr_langs: Vec::new() },
     }
 }
 

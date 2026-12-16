@@ -124,6 +124,13 @@ pub fn build_ir(
             "글자 인식(OCR)이 필요한 페이지가 {ocr_missing}쪽 있지만 Tesseract를 찾지 못했습니다. 해당 페이지는 이미지로만 들어갑니다."
         ));
     }
+    // 일부 언어만 빠졌을 때. 모두 없으면 아래의 인식 실패 경고로 알린다
+    if let Some(cli) = ocr.filter(|_| ir.pages.iter().any(|p| p.ocr_used)) {
+        let missing = cli.missing_langs(&opts.ocr_lang);
+        if !missing.is_empty() {
+            ir.warnings.push(format!("설치되지 않은 OCR 언어를 빼고 인식했습니다: {}", missing.join(", ")));
+        }
+    }
     if let Some(e) = ocr_error {
         ir.warnings.push(format!("일부 페이지의 글자 인식(OCR)에 실패했습니다: {e}"));
     }

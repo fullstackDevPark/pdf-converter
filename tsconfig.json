@@ -8,7 +8,10 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
     "types": ["vite/client"]
   },
-  "include": ["ui/src", "vite.config.ts"]
+  "include": ["ui/src", "vite.config.ts"],
+  "exclude": ["ui/src/**/*.test.ts"]
 }

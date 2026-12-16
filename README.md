@@ -10,7 +10,7 @@ PDF 문서를 이미지와 여러 문서 형식으로 바꾸는 데스크톱 앱
 | | Excel(XLSX), CSV | 문서 안의 표를 찾아 추출 |
 | 텍스트 | TXT, Markdown, HTML | 본문 추출 (Markdown·HTML은 제목·표·이미지 포함) |
 
-스캔한 PDF는 Tesseract로 글자를 인식(OCR)합니다. 한국어와 영어를 기본으로 씁니다.
+스캔한 PDF는 Tesseract로 글자를 인식(OCR)합니다. 한국어와 영어를 기본으로 쓰며, 설치된 언어 데이터에 따라 일본어·중국어도 고를 수 있습니다.
 
 ## 구조
 
@@ -37,6 +37,7 @@ Windows에서는 Git Bash로 같은 스크립트를 실행합니다.
 ```bash
 pnpm tauri dev                 # 앱 실행
 cargo test -p pdfconv-core     # 엔진 테스트
+pnpm test                      # 화면 로직 테스트
 cargo run -p pdfconv-cli -- convert 문서.pdf --to docx   # 명령줄 변환
 ```
 

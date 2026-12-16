@@ -3,8 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-
-type FormatId = "png" | "jpg" | "webp" | "docx" | "pptx" | "xlsx" | "csv" | "txt" | "markdown" | "html";
+import { effectiveLangs, type FormatId, IMAGE_FORMATS, loadSettings, OCR_LANGS, resultKey, saveSettings, type Settings } from "./settings.ts";
 
 interface CmdError {
   kind: "password" | "cancelled" | "busy" | "other";
@@ -26,6 +25,8 @@ interface FileItem {
   warnings: string[];
   progress: number;
   stage?: string;
+  /** 마지막으로 끝낸 변환의 설정. 지금 설정과 같으면 다시 변환하지 않는다. */
+  doneKey?: string;
 }
 
 interface FileResult {
@@ -63,14 +64,13 @@ const FORMATS: { group: string; items: { id: FormatId; label: string; note: stri
   },
 ];
 
-const IMAGE_FORMATS: FormatId[] = ["png", "jpg", "webp"];
-
 const state = {
   files: [] as FileItem[],
-  format: "docx" as FormatId,
-  outputDir: null as string | null,
+  settings: loadSettings(),
   busy: false,
   ocrAvailable: false,
+  /** 설치된 OCR 언어 */
+  ocrInstalled: [] as string[],
   nextId: 1,
 };
 
@@ -228,10 +228,9 @@ function renderFormats() {
           "div",
           { class: "format-row" },
           ...g.items.map((f) => {
-            const chip = el("button", { class: "chip", ariaPressed: String(state.format === f.id) }, f.label);
+            const chip = el("button", { class: "chip", ariaPressed: String(state.settings.format === f.id) }, f.label);
             chip.addEventListener("click", () => {
-              state.format = f.id;
-              render();
+              update({ format: f.id });
             });
             return chip;
           }),
@@ -239,18 +238,25 @@ function renderFormats() {
       ),
     ),
   );
-  const current = FORMATS.flatMap((g) => g.items).find((f) => f.id === state.format)!;
+  const current = FORMATS.flatMap((g) => g.items).find((f) => f.id === state.settings.format)!;
   $("format-note").textContent = current.note;
 }
 
 function renderOptions() {
-  const isImage = IMAGE_FORMATS.includes(state.format);
-  const pptxExact = state.format === "pptx" && $<HTMLSelectElement>("pptx-mode").value === "exact";
+  const s = state.settings;
+  $<HTMLSelectElement>("dpi").value = String(s.dpi);
+  $<HTMLInputElement>("quality").value = String(s.jpegQuality);
+  $("quality-out").textContent = String(s.jpegQuality);
+  $<HTMLSelectElement>("pptx-mode").value = s.pptxMode;
+  $<HTMLSelectElement>("ocr").value = s.ocr;
+
+  const isImage = IMAGE_FORMATS.includes(s.format);
+  const pptxExact = s.format === "pptx" && s.pptxMode === "exact";
   const tags = new Set<string>();
   if (isImage) tags.add("image");
   else if (!pptxExact) tags.add("document");
-  if (state.format === "jpg" || pptxExact) tags.add("jpg");
-  if (state.format === "pptx") tags.add("pptx");
+  if (s.format === "jpg" || pptxExact) tags.add("jpg");
+  if (s.format === "pptx") tags.add("pptx");
   if (pptxExact) tags.add("pptx-exact");
   for (const field of document.querySelectorAll<HTMLElement>(".field[data-for]")) {
     field.hidden = !field.dataset.for!.split(" ").some((t) => tags.has(t));
@@ -258,18 +264,58 @@ function renderOptions() {
   const badge = $("ocr-badge");
   badge.textContent = state.ocrAvailable ? "사용 가능" : "Tesseract 없음";
   badge.className = `badge ${state.ocrAvailable ? "on" : "off"}`;
+  renderOcrLangs(tags.has("document") && s.ocr !== "off" && state.ocrAvailable);
+}
+
+function renderOcrLangs(visible: boolean) {
+  const field = $("ocr-langs");
+  field.hidden = !visible;
+  if (!visible) return;
+  const active = currentLangs();
+  const missing = OCR_LANGS.filter((l) => state.settings.ocrLangs.includes(l.id) && !state.ocrInstalled.includes(l.id));
+  const note = $("ocr-lang-note");
+  note.hidden = missing.length === 0;
+  note.textContent = `${missing.map((l) => l.label).join(", ")} 데이터가 설치되어 있지 않아 표시된 언어로만 인식합니다.`;
+  for (const lang of OCR_LANGS) {
+    const box = $<HTMLInputElement>(`lang-${lang.id}`);
+    const installed = state.ocrInstalled.includes(lang.id);
+    box.checked = active.includes(lang.id);
+    // 언어는 최소 하나가 필요하므로 마지막 하나는 끌 수 없다
+    box.disabled = !installed || (box.checked && active.length === 1);
+    box.parentElement!.title = installed ? "" : "이 언어의 Tesseract 데이터가 설치되어 있지 않습니다";
+  }
+}
+
+const currentLangs = () => effectiveLangs(state.settings.ocrLangs, state.ocrInstalled);
+
+/** 설정을 바꾸고 저장한 뒤 화면을 다시 그린다. */
+function update(patch: Partial<Settings>) {
+  Object.assign(state.settings, patch);
+  saveSettings(state.settings);
+  render();
 }
 
 // ── 변환 ─────────────────────────────────────────────────────
 
-function convertible() {
-  return state.files.filter((f) => f.status === "ready" || f.status === "done" || f.status === "error");
+const pageSpec = () => $<HTMLInputElement>("pages").value.trim();
+const currentKey = () => JSON.stringify([resultKey(state.settings, currentLangs()), pageSpec()]);
+
+/** 변환 버튼을 누르면 처리할 파일. 같은 설정으로 이미 끝낸 파일은 빼고, 남은 것이 없으면 끝낸 파일을 다시 변환한다. */
+function convertTargets(): { files: FileItem[]; again: boolean } {
+  const opened = state.files.filter((f) => f.pages !== undefined);
+  const key = currentKey();
+  const pending = opened.filter((f) => f.status === "ready" || f.status === "error" || (f.status === "done" && f.doneKey !== key));
+  if (pending.length > 0) return { files: pending, again: false };
+  const done = opened.filter((f) => f.status === "done");
+  return { files: done, again: done.length > 0 };
 }
 
 async function convert() {
-  const targets = convertible().filter((f) => f.pages !== undefined);
+  const targets = convertTargets().files;
   if (targets.length === 0 || state.busy) return;
   state.busy = true;
+  const key = currentKey();
+  const s = state.settings;
   for (const f of targets) {
     f.status = "working";
     f.progress = 0;
@@ -282,15 +328,16 @@ async function convert() {
 
   const request = {
     files: targets.map((f) => ({ path: f.path, password: f.password ?? null })),
-    format: state.format,
+    format: s.format,
     options: {
-      dpi: Number($<HTMLSelectElement>("dpi").value),
-      jpegQuality: Number($<HTMLInputElement>("quality").value),
-      pages: $<HTMLInputElement>("pages").value.trim() || null,
-      ocr: $<HTMLSelectElement>("ocr").value,
-      pptxMode: $<HTMLSelectElement>("pptx-mode").value,
+      dpi: s.dpi,
+      jpegQuality: s.jpegQuality,
+      pages: pageSpec() || null,
+      ocr: s.ocr,
+      ocrLang: currentLangs().join("+"),
+      pptxMode: s.pptxMode,
     },
-    outputDir: state.outputDir,
+    outputDir: s.outputDir,
   };
 
   const unlisten = await listen<{ fileIndex: number; stage: string; current: number; total: number }>("convert-progress", (event) => {
@@ -315,6 +362,7 @@ async function convert() {
         f.message = r.error.message;
       } else {
         f.status = "done";
+        f.doneKey = key;
         f.outputs = r.outputs;
         f.warnings = r.warnings;
       }
@@ -350,11 +398,12 @@ function render() {
   renderFormats();
   renderOptions();
 
-  const n = convertible().length;
+  const { files: targets, again } = convertTargets();
+  const n = targets.length;
   const convertBtn = $<HTMLButtonElement>("convert");
   convertBtn.hidden = state.busy;
   convertBtn.disabled = n === 0;
-  convertBtn.textContent = n > 1 ? `${n}개 파일 변환` : "변환";
+  convertBtn.textContent = again ? "다시 변환" : n > 1 || (n > 0 && n < state.files.length) ? `${n}개 파일 변환` : "변환";
   $("cancel").hidden = !state.busy;
 
   const working = state.files.filter((f) => f.status === "working");
@@ -365,9 +414,11 @@ function render() {
     $("overall-text").textContent = `변환 중… ${Math.round(avg * 100)}%`;
   }
 
-  $("outdir-label").textContent = state.outputDir ?? "원본 파일과 같은 폴더";
-  $("outdir-label").title = state.outputDir ?? "";
-  $("reset-outdir").hidden = state.outputDir === null;
+  $("outdir-label").textContent = state.settings.outputDir ?? "원본 파일과 같은 폴더";
+  $("outdir-label").title = state.settings.outputDir ?? "";
+  $("reset-outdir").hidden = state.settings.outputDir === null;
+  // 변환 중에 설정이 바뀌면 화면과 실제 작업이 어긋나므로 잠근다
+  $<HTMLFieldSetElement>("settings").disabled = state.busy;
 }
 
 // ── 초기화 ───────────────────────────────────────────────────
@@ -387,21 +438,36 @@ async function init() {
   });
   $("convert").addEventListener("click", () => void convert());
   $("cancel").addEventListener("click", () => void invoke("cancel_convert"));
-  $("pptx-mode").addEventListener("change", render);
+  $("pptx-mode").addEventListener("change", () => update({ pptxMode: $<HTMLSelectElement>("pptx-mode").value as Settings["pptxMode"] }));
+  $("dpi").addEventListener("change", () => update({ dpi: Number($<HTMLSelectElement>("dpi").value) }));
+  // 끄는 동안에는 숫자만 바꾸고, 놓을 때 저장한다
   $("quality").addEventListener("input", () => {
     $("quality-out").textContent = $<HTMLInputElement>("quality").value;
   });
+  $("quality").addEventListener("change", () => update({ jpegQuality: Number($<HTMLInputElement>("quality").value) }));
+  $("ocr").addEventListener("change", () => update({ ocr: $<HTMLSelectElement>("ocr").value as Settings["ocr"] }));
+  $("pages").addEventListener("input", render);
+  $("ocr-lang-list").replaceChildren(
+    ...OCR_LANGS.map((lang) => {
+      const box = el("input", { type: "checkbox", id: `lang-${lang.id}` });
+      box.addEventListener("change", () => {
+        const active = new Set(currentLangs());
+        if (box.checked) active.add(lang.id);
+        else active.delete(lang.id);
+        // 지금 설치되지 않은 언어의 선택은 지우지 않고 남겨 둔다
+        for (const id of state.settings.ocrLangs) if (!state.ocrInstalled.includes(id)) active.add(id);
+        update({ ocrLangs: OCR_LANGS.map((l) => l.id).filter((id) => active.has(id)) });
+      });
+      return el("label", { class: "check" }, box, lang.label);
+    }),
+  );
   $("choose-outdir").addEventListener("click", async () => {
     const dir = await open({ directory: true });
     if (typeof dir === "string") {
-      state.outputDir = dir;
-      render();
+      update({ outputDir: dir });
     }
   });
-  $("reset-outdir").addEventListener("click", () => {
-    state.outputDir = null;
-    render();
-  });
+  $("reset-outdir").addEventListener("click", () => update({ outputDir: null }));
 
   await getCurrentWindow().onDragDropEvent((event) => {
     const drop = $("drop");
@@ -414,8 +480,9 @@ async function init() {
   });
 
   try {
-    const status = await invoke<{ ready: boolean; error: string | null; ocrAvailable: boolean }>("engine_status");
+    const status = await invoke<{ ready: boolean; error: string | null; ocrAvailable: boolean; ocrLangs: string[] }>("engine_status");
     state.ocrAvailable = status.ocrAvailable;
+    state.ocrInstalled = status.ocrLangs;
     if (!status.ready) {
       const banner = $("banner");
       banner.hidden = false;
