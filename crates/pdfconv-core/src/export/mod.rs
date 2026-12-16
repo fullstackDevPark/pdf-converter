@@ -6,6 +6,7 @@ pub mod html;
 pub mod image;
 pub mod markdown;
 pub mod pptx;
+pub mod searchable;
 pub mod text;
 pub mod xlsx;
 

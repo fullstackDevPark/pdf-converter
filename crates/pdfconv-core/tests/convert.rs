@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::OnceLock;
 
-use pdfconv_core::{Engine, Format, Job, Options, PptxMode, TesseractCli};
+use pdfconv_core::{Engine, Format, Job, OcrMode, Options, PptxMode, TesseractCli};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -154,7 +154,7 @@ fn cancel_stops_conversion() {
 fn scanned_page_goes_through_ocr() {
     let dir = tempfile::tempdir().unwrap();
     let scanned = dir.path().join("scanned.pdf");
-    engine().make_scanned_copy(&sample(), 0, 200.0, &scanned).unwrap();
+    engine().make_scanned_copy(&sample(), 0, 200.0, 0, 0.0, &scanned).unwrap();
 
     let (_d, out) = convert(&scanned, Format::Txt, Options::default());
     let text = std::fs::read_to_string(&out.outputs[0]).unwrap();
@@ -171,6 +171,68 @@ fn scanned_page_goes_through_ocr() {
     assert!(engine().ocr_langs().iter().any(|l| l == "kor"));
     let (_d, out) = convert(&scanned, Format::Txt, Options { ocr_lang: "kor+xxx".into(), ..Default::default() });
     assert!(out.warnings.iter().any(|w| w.contains("xxx")), "{:?}", out.warnings);
+}
+
+#[test]
+fn searchable_pdf_keeps_look_and_places_text() {
+    if !engine().ocr_langs().iter().any(|l| l == "kor") || !engine().ocr_langs().iter().any(|l| l == "eng") {
+        eprintln!("Tesseract 한국어·영어 데이터가 없어 검증을 건너뜀");
+        return;
+    }
+    let original = engine().find_text(&sample(), 0, "보고서").unwrap().expect("견본에 보고서가 있어야 한다");
+    for (rotation, margin) in [(0, 0.0), (90, 0.0), (180, 40.0), (270, 40.0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let scanned = dir.path().join("스캔.pdf");
+        engine().make_scanned_copy(&sample(), 0, 200.0, rotation, margin, &scanned).unwrap();
+        assert!(engine().find_text(&scanned, 0, "보고서").unwrap().is_none());
+
+        let (_d, out) = convert(&scanned, Format::Pdf, Options::default());
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(out.outputs[0].ends_with("스캔_ocr.pdf"));
+
+        // 글자가 원래 보이는 자리에 놓인다
+        let found = engine().find_text(&out.outputs[0], 0, "보고서").unwrap().unwrap_or_else(|| panic!("{rotation}도: 글자층 없음"));
+        assert!(
+            (found.center_x() - original.center_x()).abs() < 8.0 && (found.center_y() - original.center_y()).abs() < 8.0,
+            "{rotation}도: {found:?} / {original:?}"
+        );
+        // 조각난 음절이 아니라 온전한 단어로 들어간다
+        let (_d, txt) = convert(&out.outputs[0], Format::Txt, Options { ocr: OcrMode::Off, ..Options::default() });
+        let txt = std::fs::read_to_string(&txt.outputs[0]).unwrap();
+        for word in ["보고서", "변환기를 시험하기 위한 견본 문서입니다", "올바르게 하나로 묶이는지 확인합니다"] {
+            assert!(txt.contains(word), "{rotation}도: '{word}' 없음\n{txt}");
+        }
+        // 보이는 모습은 그대로다
+        let look = |p: &Path| engine().thumbnails(p, None, &[0], 600).unwrap().remove(0).unwrap();
+        assert!(look(&scanned) == look(&out.outputs[0]), "{rotation}도: 모양이 바뀜");
+
+        // 다시 변환하면 할 일이 없다
+        let (_d, again) = convert(&out.outputs[0], Format::Pdf, Options::default());
+        assert!(again.outputs.is_empty() && again.warnings.len() == 1, "{again:?}");
+    }
+}
+
+#[test]
+fn searchable_pdf_of_blank_scan_makes_no_file() {
+    if !engine().ocr_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let blank = dir.path().join("빈 쪽.pdf");
+    engine().make_blank_scan(&blank).unwrap();
+    let (_d, out) = convert(&blank, Format::Pdf, Options::default());
+    assert!(out.outputs.is_empty());
+    assert!(out.warnings[0].contains("글자를 찾지 못해"), "{:?}", out.warnings);
+}
+
+#[test]
+fn searchable_pdf_skips_text_documents() {
+    if !engine().ocr_available() {
+        return;
+    }
+    let (_d, out) = convert(&sample(), Format::Pdf, Options::default());
+    assert!(out.outputs.is_empty());
+    assert!(out.warnings[0].contains("이미 검색할 수 있는"), "{:?}", out.warnings);
 }
 
 // ── 합성 IR로 확인하는 회귀 테스트 (pdfium 불필요) ─────────────────

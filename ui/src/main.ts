@@ -54,6 +54,7 @@ const FORMATS: { group: string; items: { id: FormatId; label: string; note: stri
     group: "문서",
     items: [
       { id: "docx", label: "Word", note: "편집하기 쉬운 흐름형 문서로 재구성합니다. 복잡한 배치는 원본과 다를 수 있습니다." },
+      { id: "pdf", label: "검색 가능한 PDF", note: "스캔한 페이지에 보이지 않는 글자를 넣어 검색하고 복사할 수 있게 합니다. 원본 모양은 그대로입니다." },
       { id: "pptx", label: "PowerPoint", note: "페이지 한 장이 슬라이드 한 장이 됩니다." },
       { id: "xlsx", label: "Excel", note: "문서 안의 표를 찾아 표마다 시트로 저장합니다." },
       { id: "csv", label: "CSV", note: "문서 안의 표를 찾아 표마다 파일로 저장합니다." },
@@ -259,7 +260,7 @@ function renderFormats() {
     ),
   );
   const current = FORMATS.flatMap((g) => g.items).find((f) => f.id === state.settings.format)!;
-  $("format-note").textContent = current.note;
+  $("format-note").textContent = current.id === "pdf" && !state.ocrAvailable ? "이 형식을 쓰려면 Tesseract를 설치해야 합니다." : current.note;
 }
 
 function renderOptions() {
@@ -274,7 +275,7 @@ function renderOptions() {
   const pptxExact = s.format === "pptx" && s.pptxMode === "exact";
   const tags = new Set<string>();
   if (isImage) tags.add("image");
-  else if (!pptxExact) tags.add("document");
+  else if (!pptxExact && s.format !== "pdf") tags.add("document");
   if (s.format === "jpg" || pptxExact) tags.add("jpg");
   if (s.format === "pptx") tags.add("pptx");
   if (pptxExact) tags.add("pptx-exact");
@@ -284,7 +285,7 @@ function renderOptions() {
   const badge = $("ocr-badge");
   badge.textContent = state.ocrAvailable ? "사용 가능" : "Tesseract 없음";
   badge.className = `badge ${state.ocrAvailable ? "on" : "off"}`;
-  renderOcrLangs(tags.has("document") && s.ocr !== "off" && state.ocrAvailable);
+  renderOcrLangs(((tags.has("document") && s.ocr !== "off") || s.format === "pdf") && state.ocrAvailable);
 }
 
 function renderOcrLangs(visible: boolean) {
