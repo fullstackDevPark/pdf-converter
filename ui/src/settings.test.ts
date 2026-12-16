@@ -26,5 +26,9 @@ test("결과와 무관한 설정은 키를 바꾸지 않는다", () => {
   assert.equal(resultKey({ ...s, dpi: 300, jpegQuality: 50 }, ["kor"]), key);
   assert.notEqual(resultKey(s, ["eng"]), key);
   assert.notEqual(resultKey({ ...s, format: "png" }, ["kor"]), key);
+  // 검색 가능한 PDF는 OCR 모드와 상관없이 늘 스캔한 페이지를 인식한다
+  const pdf = { ...s, format: "pdf" as const };
+  assert.equal(resultKey({ ...pdf, ocr: "off" }, ["kor"]), resultKey(pdf, ["kor"]));
+  assert.notEqual(resultKey(pdf, ["eng"]), resultKey(pdf, ["kor"]));
   assert.notEqual(resultKey({ ...s, outputDir: "/x" }, ["kor"]), key);
 });

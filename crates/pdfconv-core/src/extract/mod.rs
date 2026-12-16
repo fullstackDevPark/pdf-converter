@@ -15,7 +15,22 @@ use crate::ocr::TesseractCli;
 use crate::pdf::{self, Glyph, RawImage, RawPage};
 use crate::{OcrMode, Options, Progress, Result};
 
-const OCR_DPI: f32 = 300.0;
+pub(crate) const OCR_DPI: f32 = 300.0;
+
+/// 한 번에 묶어 처리할 쪽수. 렌더 이미지(쪽당 수십 MB)가 쌓이지 않도록 제한한다.
+pub(crate) fn batch_size() -> usize {
+    rayon::current_num_threads().clamp(1, 6)
+}
+
+/// 글자가 거의 없고 페이지의 상당 부분이 이미지면 스캔본으로 본다.
+pub(crate) fn is_scanned(raw: &RawPage) -> bool {
+    let visible = raw.glyphs.iter().filter(|g| !g.ch.is_whitespace() && !g.ch.is_control()).count();
+    visible < 10 && raw.image_area >= 0.3 * (raw.width * raw.height).max(1.0)
+}
+
+pub(crate) fn missing_langs_warning(missing: &[&str]) -> String {
+    format!("설치되지 않은 OCR 언어를 빼고 인식했습니다: {}", missing.join(", "))
+}
 
 pub fn build_ir(
     doc: &PdfDocument,
@@ -41,9 +56,8 @@ pub fn build_ir(
 
     // 페이지를 몇 쪽씩 묶어 "추출 → OCR → 블록 구성"을 끝낸다. 스캔 비트맵(쪽당 수십 MB)이
     // 문서 전체만큼 쌓이지 않도록 하기 위함이다.
-    let batch = rayon::current_num_threads().clamp(1, 6);
     let mut finished = 0usize;
-    for chunk in pages.chunks(batch) {
+    for chunk in pages.chunks(batch_size()) {
         // 1단계: pdfium에서 원자료 추출 (pdfium은 동시 접근이 안 되므로 순차)
         let mut staged: Vec<Staged> = Vec::with_capacity(chunk.len());
         for (i, &p) in chunk.iter().enumerate() {
@@ -51,16 +65,12 @@ pub fn build_ir(
             progress(Progress { stage: "분석", current: finished + i, total });
             let page = doc.pages().get(p as i32)?;
             let mut raw = pdf::extract_raw(doc, &page, true)?;
-            let page_area = (raw.width * raw.height).max(1.0);
-            let image_area: f32 = raw.images.iter().map(|im| im.rect.width() * im.rect.height()).sum();
             // 디코딩된 이미지는 바로 압축해 바이트만 남긴다
             let images: Vec<ImageBlock> = std::mem::take(&mut raw.images).into_iter().filter_map(encode_image).collect();
-            let visible = raw.glyphs.iter().filter(|g| !g.ch.is_whitespace() && !g.ch.is_control()).count();
             let wants_ocr = match opts.ocr {
                 OcrMode::Off => false,
                 OcrMode::Force => true,
-                // 글자가 거의 없고 페이지의 상당 부분이 이미지일 때만 스캔본으로 본다
-                OcrMode::Auto => visible < 10 && image_area >= 0.3 * page_area,
+                OcrMode::Auto => is_scanned(&raw),
             };
             let scan = if wants_ocr {
                 if ocr.is_some() {
@@ -128,7 +138,7 @@ pub fn build_ir(
     if let Some(cli) = ocr.filter(|_| ir.pages.iter().any(|p| p.ocr_used)) {
         let missing = cli.missing_langs(&opts.ocr_lang);
         if !missing.is_empty() {
-            ir.warnings.push(format!("설치되지 않은 OCR 언어를 빼고 인식했습니다: {}", missing.join(", ")));
+            ir.warnings.push(missing_langs_warning(&missing));
         }
     }
     if let Some(e) = ocr_error {
