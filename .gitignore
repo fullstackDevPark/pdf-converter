@@ -5,6 +5,9 @@ dist
 # 스크립트로 내려받는 pdfium 동적 라이브러리
 /src-tauri/resources/pdfium/*
 !/src-tauri/resources/pdfium/.gitkeep
+# 스크립트로 모으는 Tesseract
+/src-tauri/resources/tesseract/*
+!/src-tauri/resources/tesseract/.gitkeep
 /src-tauri/gen
 # 변환 결과물
 /out
