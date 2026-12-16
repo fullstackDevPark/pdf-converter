@@ -1,0 +1,11 @@
+/target
+node_modules
+dist
+.DS_Store
+# 스크립트로 내려받는 pdfium 동적 라이브러리
+/src-tauri/resources/pdfium/*
+!/src-tauri/resources/pdfium/.gitkeep
+/src-tauri/gen
+# 변환 결과물
+/out
+.omc

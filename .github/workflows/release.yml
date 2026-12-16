@@ -1,0 +1,70 @@
+name: release
+
+# 태그(v*)를 올리거나 수동 실행하면 세 OS용 설치 파일을 만들어 초안 릴리스에 올린다.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target aarch64-apple-darwin
+          - os: ubuntu-22.04
+            args: ""
+          - os: windows-latest
+            args: ""
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux 빌드 의존성
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf tesseract-ocr tesseract-ocr-kor
+
+      - name: Tesseract 설치 (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tesseract tesseract-lang dylibbundler
+
+      - name: Tesseract 설치 (Windows)
+        if: runner.os == 'Windows'
+        run: choco install tesseract --no-progress -y
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - run: pnpm install --frozen-lockfile
+      - name: pdfium 내려받기
+        run: ./scripts/fetch-pdfium.sh
+      - name: Tesseract 동봉
+        run: ./scripts/bundle-tesseract.sh
+
+      - name: 엔진 테스트
+        run: cargo test -p pdfconv-core
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          releaseName: "PDF 변환기 __VERSION__"
+          releaseDraft: true
+          args: ${{ matrix.args }}

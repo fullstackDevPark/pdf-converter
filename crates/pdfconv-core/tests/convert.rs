@@ -1,0 +1,205 @@
+//! 견본 PDF(tests/fixtures/sample.pdf)를 실제로 변환해 보는 통합 테스트.
+//! pdfium 라이브러리가 필요하다: `scripts/fetch-pdfium.sh` 실행 후 `cargo test`.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::OnceLock;
+
+use pdfconv_core::{Engine, Format, Job, Options, PptxMode, TesseractCli};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn sample() -> PathBuf {
+    root().join("tests/fixtures/sample.pdf")
+}
+
+/// pdfium 바인딩은 프로세스당 한 번만 만들 수 있다.
+fn engine() -> &'static Engine {
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        Engine::new(&[root().join("src-tauri/resources/pdfium")], TesseractCli::discover(&[])).expect("pdfium을 불러올 수 없음")
+    })
+}
+
+fn convert(input: &Path, format: Format, options: Options) -> (tempfile::TempDir, pdfconv_core::Outcome) {
+    let dir = tempfile::tempdir().unwrap();
+    let job = Job { input: input.to_path_buf(), output_dir: dir.path().to_path_buf(), format, options };
+    let outcome = engine().convert(&job, &|_| {}, &AtomicBool::new(false)).unwrap();
+    (dir, outcome)
+}
+
+fn zip_entry(path: &Path, name: &str) -> String {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut s = String::new();
+    zip.by_name(name).unwrap_or_else(|_| panic!("{name} 없음")).read_to_string(&mut s).unwrap();
+    s
+}
+
+#[test]
+fn inspect_reports_pages() {
+    let info = engine().inspect(&sample(), None).unwrap();
+    assert_eq!(info.page_count, 2);
+    assert!((info.width - 595.0).abs() < 2.0);
+}
+
+#[test]
+fn text_keeps_korean_and_reading_order() {
+    let (_d, out) = convert(&sample(), Format::Txt, Options::default());
+    let text = std::fs::read_to_string(&out.outputs[0]).unwrap();
+    assert!(text.contains("분기 실적 보고서"));
+    assert!(text.contains("한글과 English text가 함께"));
+    assert!(text.contains("사과\t120\t1,500\t180,000"), "{text}");
+    // 두 단 본문: 왼쪽 단을 다 읽은 뒤 오른쪽 단
+    let pos = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} 없음"));
+    assert!(pos("ALPHA") < pos("BETA") && pos("BETA") < pos("GAMMA"));
+    // 단어 중간에서 줄이 바뀐 곳에 공백이 끼지 않는다
+    assert!(text.contains("쳇바퀴"), "{text}");
+}
+
+#[test]
+fn page_range_limits_output() {
+    let (_d, out) = convert(&sample(), Format::Txt, Options { pages: Some("2".into()), ..Default::default() });
+    let text = std::fs::read_to_string(&out.outputs[0]).unwrap();
+    assert!(text.contains("두 단 본문") && !text.contains("분기 실적 보고서"));
+}
+
+#[test]
+fn markdown_and_html_have_structure() {
+    let (_d, out) = convert(&sample(), Format::Markdown, Options::default());
+    let md = std::fs::read_to_string(&out.outputs[0]).unwrap();
+    assert!(md.contains("# 분기 실적 보고서"));
+    assert!(md.contains("| 제품 | 수량 | 단가 | 금액 |"));
+    assert!(md.contains("**bold words**") && md.contains("*italic words*"), "{md}");
+
+    let (_d, out) = convert(&sample(), Format::Html, Options::default());
+    let html = std::fs::read_to_string(&out.outputs[0]).unwrap();
+    assert!(html.contains("<h1>분기 실적 보고서</h1>"));
+    assert!(html.contains("<td>포도</td>"));
+}
+
+#[test]
+fn images_one_file_per_page() {
+    for (format, dpi) in [(Format::Png, 72), (Format::Jpg, 100), (Format::Webp, 72)] {
+        let (_d, out) = convert(&sample(), format, Options { dpi, ..Default::default() });
+        assert_eq!(out.outputs.len(), 2);
+        let img = image::open(&out.outputs[0]).unwrap();
+        let expected = (595.0 * dpi as f32 / 72.0).round() as i64;
+        assert!((img.width() as i64 - expected).abs() <= 2, "{} vs {expected}", img.width());
+    }
+}
+
+#[test]
+fn csv_and_xlsx_contain_table() {
+    let (_d, out) = convert(&sample(), Format::Csv, Options::default());
+    assert_eq!(out.outputs.len(), 1);
+    let csv = std::fs::read_to_string(&out.outputs[0]).unwrap();
+    assert!(csv.contains("배,45,\"3,200\",\"144,000\""), "{csv}");
+
+    let (_d, out) = convert(&sample(), Format::Xlsx, Options::default());
+    let sheet = zip_entry(&out.outputs[0], "xl/worksheets/sheet1.xml");
+    // 숫자는 수로 저장된다
+    assert!(sheet.contains("<v>180000</v>"), "{sheet}");
+    assert!(zip_entry(&out.outputs[0], "xl/workbook.xml").contains("p1_표1"));
+}
+
+#[test]
+fn docx_and_pptx_are_valid_packages() {
+    let (_d, out) = convert(&sample(), Format::Docx, Options::default());
+    let doc = zip_entry(&out.outputs[0], "word/document.xml");
+    assert!(doc.contains("분기 실적 보고서") && doc.contains("<w:tbl>"));
+
+    let (_d, out) = convert(&sample(), Format::Pptx, Options::default());
+    assert!(zip_entry(&out.outputs[0], "ppt/slides/slide1.xml").contains("분기 실적 보고서"));
+    assert!(zip_entry(&out.outputs[0], "ppt/slides/slide2.xml").contains("GAMMA"));
+    assert!(zip_entry(&out.outputs[0], "[Content_Types].xml").contains("slide2.xml"));
+
+    let (_d, out) = convert(&sample(), Format::Pptx, Options { pptx_mode: PptxMode::Exact, dpi: 72, ..Default::default() });
+    assert!(zip_entry(&out.outputs[0], "ppt/slides/_rels/slide1.xml.rels").contains("media/image1.jpeg"));
+}
+
+#[test]
+fn existing_output_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = Job { input: sample(), output_dir: dir.path().to_path_buf(), format: Format::Txt, options: Options::default() };
+    let a = engine().convert(&job, &|_| {}, &AtomicBool::new(false)).unwrap();
+    let b = engine().convert(&job, &|_| {}, &AtomicBool::new(false)).unwrap();
+    assert_ne!(a.outputs[0], b.outputs[0]);
+    assert!(b.outputs[0].to_string_lossy().contains("(1)"));
+}
+
+#[test]
+fn cancel_stops_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = Job { input: sample(), output_dir: dir.path().to_path_buf(), format: Format::Png, options: Options::default() };
+    let err = engine().convert(&job, &|_| {}, &AtomicBool::new(true)).unwrap_err();
+    assert!(matches!(err, pdfconv_core::Error::Cancelled));
+}
+
+#[test]
+fn scanned_page_goes_through_ocr() {
+    let dir = tempfile::tempdir().unwrap();
+    let scanned = dir.path().join("scanned.pdf");
+    engine().make_scanned_copy(&sample(), 0, 200.0, &scanned).unwrap();
+
+    let (_d, out) = convert(&scanned, Format::Txt, Options::default());
+    let text = std::fs::read_to_string(&out.outputs[0]).unwrap();
+    if !engine().ocr_available() {
+        eprintln!("Tesseract가 없어 OCR 검증을 건너뜀");
+        assert!(!out.warnings.is_empty());
+        return;
+    }
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert!(text.contains("보고서"), "{text}");
+    assert!(text.contains("English"), "{text}");
+}
+
+// ── 합성 IR로 확인하는 회귀 테스트 (pdfium 불필요) ─────────────────
+
+use pdfconv_core::model::{Block, DocumentIr, Line, PageIr, Paragraph, Rect, Span, Table};
+
+fn tiny_doc(width: f32, height: f32, text: &str) -> DocumentIr {
+    let bbox = Rect::new(2.0, 2.0, width - 2.0, 12.0);
+    let para = Paragraph {
+        bbox,
+        lines: vec![Line { bbox, spans: vec![Span { text: text.into(), font_size: 8.0, bold: false, italic: false }] }],
+        heading_level: Some(1),
+    };
+    let table = Table { bbox, rows: vec![vec!["<표 1>".into(), "a|b".into()], vec!["=1+1".into(), "-5".into()]] };
+    DocumentIr { pages: vec![PageIr { index: 0, width, height, blocks: vec![Block::Paragraph(para), Block::Table(table)], ocr_used: false }], warnings: vec![] }
+}
+
+#[test]
+fn tiny_pages_do_not_panic_and_stay_in_range() {
+    // 라벨 크기(60×40pt) 페이지: 여백 계산이 패닉하지 않고, 슬라이드는 최소 1인치
+    let dir = tempfile::tempdir().unwrap();
+    let doc = tiny_doc(60.0, 40.0, "라벨");
+    pdfconv_core::export::docx::write_docx(&dir.path().join("t.docx"), &doc).unwrap();
+    let pptx = dir.path().join("t.pptx");
+    pdfconv_core::export::pptx::write_pptx(std::fs::File::create(&pptx).unwrap(), &doc, None).unwrap();
+    let pres = zip_entry(&pptx, "ppt/presentation.xml");
+    assert!(pres.contains(r#"cy="914400""#), "{pres}");
+
+    // 아주 큰 도면(6000pt)은 56인치로 줄인다
+    let big = dir.path().join("big.pptx");
+    pdfconv_core::export::pptx::write_pptx(std::fs::File::create(&big).unwrap(), &tiny_doc(6000.0, 3000.0, "도면"), None).unwrap();
+    assert!(zip_entry(&big, "ppt/presentation.xml").contains(r#"cx="51206400""#));
+}
+
+#[test]
+fn markdown_and_csv_neutralise_markup() {
+    let doc = tiny_doc(300.0, 300.0, "<제1장> 개요");
+    let (md, _) = pdfconv_core::export::markdown::to_markdown(&doc, "img");
+    assert!(md.contains("# &lt;제1장> 개요"), "{md}");
+    assert!(md.contains("&lt;표 1>") && md.contains("a\\|b"), "{md}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.csv");
+    let Block::Table(t) = &doc.pages[0].blocks[1] else { unreachable!() };
+    pdfconv_core::export::csv::write_csv(&path, t).unwrap();
+    let csv = std::fs::read_to_string(&path).unwrap();
+    // 수식처럼 보이는 셀은 무력화하고, 음수는 그대로 둔다
+    assert!(csv.contains("'=1+1,-5"), "{csv}");
+}

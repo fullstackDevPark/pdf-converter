@@ -1,0 +1,22 @@
+[package]
+name = "pdf-converter"
+description = "PDF를 이미지·문서 형식으로 변환하는 데스크톱 앱"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "pdf_converter_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.23.1"
+pdfconv-core = { path = "../crates/pdfconv-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"

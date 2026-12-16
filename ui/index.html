@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PDF 변환기</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <main class="files">
+        <header class="files-head">
+          <h1>PDF 변환기</h1>
+          <div class="head-actions">
+            <button id="add-files" class="btn">파일 추가</button>
+            <button id="clear-files" class="btn ghost" hidden>모두 지우기</button>
+          </div>
+        </header>
+        <div id="banner" class="banner" hidden></div>
+        <div id="drop" class="drop">
+          <div id="empty" class="empty">
+            <div class="empty-icon" aria-hidden="true">PDF</div>
+            <p class="empty-title">PDF 파일을 여기에 끌어다 놓으세요</p>
+            <p class="empty-sub">또는 <button id="browse" class="link">파일 선택</button> · 모든 변환은 이 컴퓨터 안에서만 이루어집니다</p>
+          </div>
+          <ul id="file-list" class="file-list"></ul>
+        </div>
+      </main>
+
+      <aside class="panel">
+        <section>
+          <h2>변환 형식</h2>
+          <div id="formats" class="formats"></div>
+          <p id="format-note" class="note"></p>
+        </section>
+
+        <section>
+          <h2>옵션</h2>
+          <label class="field" data-for="image pptx-exact">
+            <span>해상도</span>
+            <select id="dpi">
+              <option value="72">72 DPI (화면용)</option>
+              <option value="150" selected>150 DPI (기본)</option>
+              <option value="300">300 DPI (인쇄용)</option>
+              <option value="600">600 DPI (고해상도)</option>
+            </select>
+          </label>
+          <label class="field" data-for="jpg">
+            <span>JPG 품질 <output id="quality-out">90</output></span>
+            <input id="quality" type="range" min="30" max="100" value="90" />
+          </label>
+          <label class="field" data-for="pptx">
+            <span>슬라이드 구성</span>
+            <select id="pptx-mode">
+              <option value="editable">편집 가능 (텍스트 상자)</option>
+              <option value="exact">원본 그대로 (페이지 이미지)</option>
+            </select>
+          </label>
+          <label class="field" data-for="document">
+            <span>글자 인식 (OCR) <em id="ocr-badge" class="badge"></em></span>
+            <select id="ocr">
+              <option value="auto">자동 — 스캔한 페이지만</option>
+              <option value="force">모든 페이지에 적용</option>
+              <option value="off">사용 안 함</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>페이지 범위</span>
+            <input id="pages" type="text" placeholder="전체 (예: 1-3, 5, 8-)" spellcheck="false" />
+          </label>
+        </section>
+
+        <section>
+          <h2>저장 위치</h2>
+          <div class="outdir">
+            <span id="outdir-label" class="outdir-label">원본 파일과 같은 폴더</span>
+            <button id="choose-outdir" class="btn small">변경</button>
+            <button id="reset-outdir" class="btn small ghost" hidden>초기화</button>
+          </div>
+        </section>
+
+        <footer class="actions">
+          <div id="overall" class="overall" hidden>
+            <div class="bar"><div id="overall-bar" class="bar-fill"></div></div>
+            <span id="overall-text"></span>
+          </div>
+          <button id="convert" class="btn primary" disabled>변환</button>
+          <button id="cancel" class="btn" hidden>취소</button>
+        </footer>
+      </aside>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
