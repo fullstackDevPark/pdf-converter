@@ -46,6 +46,18 @@ fn inspect_reports_pages() {
 }
 
 #[test]
+fn thumbnails_render_requested_pages() {
+    let pngs = engine().thumbnails(&sample(), None, &[1, 9, 0], 120).unwrap();
+    assert_eq!(pngs.len(), 3);
+    assert!(pngs[1].is_none(), "없는 쪽만 빠져야 한다");
+    assert_ne!(pngs[0], pngs[2]);
+    for png in pngs.iter().flatten() {
+        let img = image::load_from_memory(png).unwrap();
+        assert!((118..=122).contains(&img.width()), "{}", img.width());
+    }
+}
+
+#[test]
 fn text_keeps_korean_and_reading_order() {
     let (_d, out) = convert(&sample(), Format::Txt, Options::default());
     let text = std::fs::read_to_string(&out.outputs[0]).unwrap();

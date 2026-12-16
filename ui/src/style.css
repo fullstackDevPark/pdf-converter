@@ -522,6 +522,113 @@ button:focus-visible {
   color: var(--text);
 }
 
+/* 페이지 선택 창 */
+.picker {
+  width: min(900px, 92vw);
+  height: 86vh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  overflow: hidden;
+}
+
+.picker[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.picker::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.picker-head,
+.picker-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+}
+
+.picker-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-grid {
+  flex: 1;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  align-content: start;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--bg);
+  border-block: 1px solid var(--line);
+}
+
+.page-cell {
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  padding: 8px;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.page-cell[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.page-cell[aria-pressed="false"] .page-thumb {
+  opacity: 0.55;
+}
+
+.page-thumb {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  background: center / contain no-repeat;
+}
+
+.picker-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.picker-range input {
+  width: 170px;
+}
+
+.picker-count {
+  flex: 1;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.picker-count.err {
+  color: var(--accent);
+}
+
+.picker .btn.primary {
+  padding: 7px 18px;
+  font-size: inherit;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
