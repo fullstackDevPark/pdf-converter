@@ -251,15 +251,19 @@ impl Engine {
         Ok(PdfInfo { page_count: n, width, height })
     }
 
-    /// 미리보기용 PNG (가로 `width_px`)
-    pub fn thumbnail(&self, path: &Path, password: Option<&str>, page: usize, width_px: u32) -> Result<Vec<u8>> {
+    /// 미리보기용 PNG (가로 `width_px`). 여러 쪽을 한 번에 요청하면 문서를 한 번만 연다.
+    /// 그리지 못한 쪽은 None이라 나머지 쪽에 영향을 주지 않는다.
+    pub fn thumbnails(&self, path: &Path, password: Option<&str>, pages: &[usize], width_px: u32) -> Result<Vec<Option<Vec<u8>>>> {
         let doc = self.open(path, password)?;
-        let page = doc.pages().get(page as i32)?;
-        let dpi = (width_px as f32 / page.width().value * 72.0).clamp(8.0, 300.0);
-        let img = pdf::render_page(&page, dpi)?;
-        let mut out = Vec::new();
-        image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)?;
-        Ok(out)
+        let render = |p: usize| -> Result<Vec<u8>> {
+            let page = doc.pages().get(p as i32)?;
+            let dpi = (width_px as f32 / page.width().value * 72.0).clamp(8.0, 300.0);
+            let img = pdf::render_page(&page, dpi)?;
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)?;
+            Ok(out)
+        };
+        Ok(pages.iter().map(|&p| render(p).ok()).collect())
     }
 
     /// 테스트용: 한 페이지를 이미지로만 이루어진(스캔본 같은) PDF로 저장한다.
